@@ -1,8 +1,10 @@
 import type { Refusal } from './common'
 import type { PractitionerAgenda } from './practitioner-agenda'
+import type { PractitionerAgendaEvents } from './practitioner-agenda-events'
 import type { PractitionerPatientRecord } from './practitioner-patient-record'
 import type { PractitionerPatients } from './practitioner-patients'
 import type { PractitionerPatientAccount, PractitionerPatientSearch } from './practitioner-patient-search'
+import type { PractitionerPrograms } from './practitioner-programs'
 
 /** The screens of the practitioner web app, as recognised by what they show. */
 export type PractitionerScreenKind =
@@ -48,7 +50,7 @@ export interface AreaPlace {
 }
 
 /** The practitioner web app, in one browser (device). */
-export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda {
+export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms {
   /** What the practitioner currently sees. */
   screen(): Promise<PractitionerScreen>
   /** Opens a link received by e-mail. */

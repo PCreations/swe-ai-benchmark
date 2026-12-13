@@ -1,4 +1,4 @@
-import type { AreaPlace, Channel, Dsl, Duration, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, SensorInput, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, SensorInput, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
@@ -488,4 +488,173 @@ export async function patientAgenda(dsl: Dsl, fixed: Fixed): Promise<AgendaPatie
   await by.app.openPatient(patient.trialIdentifier)
   await by.app.openAgenda()
   return { by, trial, patient }
+}
+
+/** The day (yyyy-mm-dd) of the instant `iso` in `timeZone` (organizations default to Europe/Paris). */
+export function isoDayIn(iso: string, timeZone = 'Europe/Paris'): string {
+  const [d, m, y] = dayIn(iso, timeZone).split('/')
+  return `${y}-${m}-${d}`
+}
+
+/** A patient's agenda (as `patientAgenda`) holding these events, each added through the agenda (T069, T070); the agenda stays open. */
+export async function agendaWith(dsl: Dsl, fixed: Fixed, events: EventInput[]): Promise<AgendaPatient> {
+  const given = await patientAgenda(dsl, fixed)
+  for (const event of events) expect(await given.by.app.addEvent(event), `the event of ${event.day} is added`).toBeNull()
+  return given
+}
+
+/**
+ * In the open agenda, opens the event on `day` (the one whose card reads `label`, folded match, when several share the day) and returns
+ * its read-mode detail.
+ */
+export async function openEventOn(app: Practitioner, day: string, label?: string): Promise<EventDetailView> {
+  await app.showAgendaMonth(day.slice(0, 7))
+  const cards = (await app.agenda()).cards.filter((c) => c.day === day && (label === undefined || fold(c.label) === fold(label)))
+  expect(cards.length, `one event card on ${day}${label ? ` reading ${label}` : ''}, read ${JSON.stringify(cards)}`).toBe(1)
+  await app.openAgendaEvent(day, cards[0].label)
+  const detail = await app.eventDetail()
+  expect(detail, `the detail of the event of ${day} is shown`).not.toBeNull()
+  return detail as EventDetailView
+}
+
+/** The event of `day` as the system records it, found by its type and sub-type (identifiers): a treatment infusion by default. */
+export function eventRef(day: string, type = 'cure', subType: string | null = 'treatment-infusion'): EventRef {
+  return { type, subType, day }
+}
+
+/** Whether the read-mode inspector offers a gesture of this kind. */
+export function offers(detail: EventDetailView | null, kind: EventActionKind): boolean {
+  return (detail?.actions ?? []).some((a) => a.kind === kind)
+}
+
+/** In the open agenda, opens the event on `day` and cancels it, with these values (T074 note, T077 reason); expects it cancelled. */
+export async function cancelEventOn(app: Practitioner, day: string, values: { note?: string; reason?: string; otherText?: string } = {}): Promise<void> {
+  await openEventOn(app, day)
+  await app.startCancellingEvent()
+  if (values.note !== undefined) await app.writeCancellationNote(values.note)
+  if (values.reason !== undefined) await app.pickCancellationReason(values.reason, values.otherText)
+  expect(await app.confirmEventCancellation(), `the event of ${day} is cancelled`).toBeNull()
+}
+
+/** In the open agenda, opens the event on `day` and reschedules it to `slot`; expects it rescheduled. */
+export async function rescheduleEventOn(app: Practitioner, day: string, slot: { day?: string; start?: string; end?: string; note?: string }): Promise<void> {
+  await openEventOn(app, day)
+  await app.startReschedulingEvent()
+  await app.fillEventRescheduling(slot)
+  expect(await app.confirmEventRescheduling(), `the event of ${day} is rescheduled`).toBeNull()
+}
+
+/** A second ACTIVE practitioner (consent accepted) of the same ACTIVE structure as `of` (its first one), in a browser of its own, reaching the same patients. */
+export async function colleagueOf(dsl: Dsl, fixed: Fixed, of: Enroller): Promise<Practitioner> {
+  const p = await newPractitioner(dsl, 'Martin', 'Paul')
+  await dsl.backOffice.associateStructures(p.email, [{ organization: of.organizations[0], structure: of.structures[0], roles: ['Telemonitoring operator'] }])
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = dsl.device(alias('colleague')).practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return app
+}
+
+/** An ACTIVE organization whose Timezone is `timezone` (IANA). */
+export async function organizationIn(dsl: Dsl, timezone: string, label = 'Westfield Clinic'): Promise<string> {
+  const name = await draftOrganization(dsl, label)
+  await dsl.backOffice.openOrganization(name)
+  await dsl.backOffice.editOrganizationGeneral({ timezone })
+  expect(await dsl.backOffice.saveOrganizationGeneral()).toBeNull()
+  await dsl.backOffice.activateOrganization(name)
+  return name
+}
+
+/** A Module of its own (one numeric question), provisioned through the developer operations (T062, T064). */
+export async function programModule(dsl: Dsl, label = 'Weight check'): Promise<string> {
+  const sensor = await ownSensor(dsl, { label: `${label} sensor`, questions: [numericQuestion()] })
+  return ownModule(dsl, [{ kind: 'question', sensor: sensor.name, required: true }], { label })
+}
+
+/** A scenario anchored on the treatment infusion, one explicit control point on the infusion day requesting `modules`. */
+export function infusionScenario(modules: string[], name = alias('Around the infusion')): ScenarioInput {
+  return {
+    name,
+    anchor: { kind: 'patient event', eventType: 'cure', subType: 'treatment-infusion', catchUp: false },
+    steps: [
+      {
+        kind: 'explicit',
+        label: null,
+        sourceEvent: null,
+        controlPoints: [{ id: libraryKey('infusion-day'), offset: daysOffset(0), occurrenceName: 'Infusion day', requests: modules.map((m) => dayRequest(m, 0, 1)) }],
+      },
+    ],
+  }
+}
+
+/** A Program Template of its own (aliased `label`, manual triggers) with one infusion scenario requesting `modules` (T067). */
+export async function ownProgramTemplate(dsl: Dsl, label: string, modules: string[]): Promise<{ name: string; scenario: string }> {
+  const scenario = infusionScenario(modules)
+  const name = alias(label)
+  const input: ProgramTemplateInput = {
+    key: libraryKey(label),
+    name,
+    description: 'Follow-up around the treatment infusion.',
+    technicalIdentifier: libraryKey(label),
+    triggers: { activation: 'manual practitioner action', deactivation: 'manual practitioner action' },
+    scenarios: [scenario],
+  }
+  expect(await dsl.developer.provisionProgramTemplate(input), `template ${name} is provisioned`).toBeNull()
+  return { name, scenario: scenario.name }
+}
+
+export interface ConductingTrial {
+  /** The catalog trial's name. */
+  trial: string
+  /** The programs it conducts, in the order given (Program Template names). */
+  programs: string[]
+  /** The scenario name of each program, in the same order. */
+  scenarios: string[]
+  /** The Module every program requests. */
+  module: string
+}
+
+/** A catalog trial of its own (aliased `label`, ACTIVE, Oncology, arms "Cohort 1" to "Cohort 4" unless overridden) conducting one own Program Template per entry of `programs` (T078). */
+export async function trialConducting(
+  dsl: Dsl,
+  programs: string[],
+  label = 'AURORA-2',
+  overrides: Partial<import('../dsl').CatalogTrial> = {},
+): Promise<ConductingTrial> {
+  const module = await programModule(dsl)
+  const templates = []
+  for (const program of programs) templates.push(await ownProgramTemplate(dsl, program, [module]))
+  const trial = await catalogTrial(dsl, label, { controlArms: ['Cohort 1', 'Cohort 2', 'Cohort 3', 'Cohort 4'], ...overrides })
+  if (templates.length) expect(await dsl.developer.associateProgramTemplates(trial, templates.map((t) => t.name))).toBeNull()
+  return { trial, programs: templates.map((t) => t.name), scenarios: templates.map((t) => t.scenario), module }
+}
+
+/**
+ * An ACTIVE practitioner (consent accepted, in `on` or the default browser) affiliated to one ACTIVE Oncology structure of `organization`
+ * (a new ACTIVE one when absent) and to the ACTIVE deployment of the catalog trial `trial` there (deployed and activated here).
+ */
+export async function programTeam(dsl: Dsl, fixed: Fixed, trial: string, options: { organization?: string; on?: Practitioner } = {}): Promise<Enroller> {
+  const organization = options.organization ?? (await activeOrganization(dsl))
+  const structure = await activeStructure(dsl, organization, 'Day hospital', 'Oncology')
+  await deployedTrial(dsl, organization, trial, true)
+  const p = await newPractitioner(dsl)
+  await dsl.backOffice.associateStructures(p.email, [{ organization, structure, roles: ['Telemonitoring operator'] }])
+  await affiliateToTrials(dsl, p.email, [{ trial, organization, roles: ['Telemonitoring operator'] }])
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = options.on ?? dsl.practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return { ...p, app, organizations: [organization], structures: [structure] }
+}
+
+/** The seeded reference program (T068), associated with AURORA-2 by the seed (T078). */
+export const QOL_PROGRAM = 'Quality of Life follow-up · ePRO follow-up'
+
+/** Signs the practitioner `email` in on a new device (after the test clock moved past the session's limits) and opens the patient's agenda there. */
+export async function agendaOnNewDevice(dsl: Dsl, email: string, trialIdentifier: string): Promise<Practitioner> {
+  const app = dsl.device(alias('practitioner browser')).practitioner
+  expect(await app.signIn(email, PASSWORD)).toBeNull()
+  await app.openPatient(trialIdentifier)
+  await app.openAgenda()
+  return app
 }

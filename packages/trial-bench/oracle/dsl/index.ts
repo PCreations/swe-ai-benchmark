@@ -19,6 +19,10 @@ export * from './practitioner-patient-search'
 export * from './patient'
 export * from './developer-library'
 export * from './practitioner-agenda'
+export * from './practitioner-agenda-events'
+export * from './practitioner-programs'
+export * from './back-office-trial-programs'
+export * from './developer-trial-programs'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */
 export interface Patient extends PatientAccess {}
@@ -39,4 +43,9 @@ export interface Dsl {
   developer: Developer
   /** Another device named `name` (the same name returns the same device within a test). */
   device(name: string): Device
+  /**
+   * Another device named `name` whose browser is set to `locale` (e.g. "fr-FR", "en-US"): the browser's language and the locale it
+   * reports for dates (navigator.language, Accept-Language, Intl). The same name returns the same device within a test.
+   */
+  localeDevice(name: string, locale: string): Device
 }

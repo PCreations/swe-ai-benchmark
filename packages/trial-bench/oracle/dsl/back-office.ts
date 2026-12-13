@@ -4,6 +4,7 @@ import type { BackOfficeOrganizations } from './back-office-organizations'
 import type { BackOfficePractitioners } from './back-office-practitioners'
 import type { BackOfficeStructures } from './back-office-structures'
 import type { BackOfficeTrials } from './back-office-trials'
+import type { BackOfficeTrialPrograms } from './back-office-trial-programs'
 import type { Confirmation, LeaveChoice, LeaveMeans, LeavePrompt, Refusal } from './common'
 
 /** Where the back-office user currently is. */
@@ -28,7 +29,8 @@ export interface BackOffice
     BackOfficePractitioners,
     BackOfficeAffiliations,
     BackOfficeAssociation,
-    BackOfficeTrials {
+    BackOfficeTrials,
+    BackOfficeTrialPrograms {
   /** Where the user currently is. */
   location(): Promise<BackOfficeLocation>
   /** Reloads the current page; when an unsaved-changes prompt appears, discards the changes. */

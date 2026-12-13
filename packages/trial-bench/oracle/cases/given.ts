@@ -1,4 +1,4 @@
-import type { AnswerEvaluationView, EvaluationEntry, EvaluationSignal, EvaluationSignalsView, Grade, ModuleEvaluationView, QuestionAnswer, Refusal, SignalCondition, SignalElement, SignalRuleInput } from '../dsl'
+import type { ListSignal, SignalsListRow, SignalsListView, AnswerEvaluationView, EvaluationEntry, EvaluationSignal, EvaluationSignalsView, Grade, ModuleEvaluationView, QuestionAnswer, Refusal, SignalCondition, SignalElement, SignalRuleInput } from '../dsl'
 import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, Reminders, SensorInput, Patient, WindowClose, AgendaControlPoint, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed, type SentMessage } from '../fixed'
 import { QOL_FOLLOWUP } from './catalogue'
@@ -1279,4 +1279,129 @@ export async function scoredSensor(dsl: Dsl, questions: QuestionInput[], label =
   const sensor = (await ownSensor(dsl, { label, questions })).name
   for (const q of questions) await scoreChoice(dsl, sensor, q.id)
   return sensor
+}
+
+/** A catalog trial of its own (aliased `label`, ACTIVE, Oncology, arms "Arm A" and "Arm B" unless overridden) conducting these Program Templates, provisioned here (T067, T078). */
+export async function monitoringTrial(dsl: Dsl, templates: ProgramTemplateInput[], overrides: Partial<import('../dsl').CatalogTrial> = {}, label = 'AURORA-2'): Promise<string> {
+  for (const template of templates) expect(await dsl.developer.provisionProgramTemplate(template), `template ${template.name} is provisioned`).toBeNull()
+  const trial = await catalogTrial(dsl, label, overrides)
+  expect(await dsl.developer.associateProgramTemplates(trial, templates.map((t) => t.name))).toBeNull()
+  return trial
+}
+
+export interface ListTeam {
+  /** The program team: an ACTIVE practitioner of one Oncology structure and of the trial's ACTIVE deployment in its organization (T079). */
+  team: Enroller
+  trial: string
+}
+
+/**
+ * These Program Templates, a catalog trial of its own conducting them (`trialOverrides` applied), and a program team on it (`programTeam`,
+ * in `on` or the default browser) on `organization` (a new ACTIVE one when absent).
+ */
+export async function listTeam(
+  dsl: Dsl,
+  fixed: Fixed,
+  templates: ProgramTemplateInput[],
+  options: { organization?: string; trialOverrides?: Partial<import('../dsl').CatalogTrial>; on?: Practitioner } = {},
+): Promise<ListTeam> {
+  const trial = await monitoringTrial(dsl, templates, options.trialOverrides)
+  const team = await programTeam(dsl, fixed, trial, { organization: options.organization, on: options.on })
+  return { team, trial }
+}
+
+export interface MonitoredPatient {
+  patient: NewPatient
+  /** Its clinical trial identifier. */
+  id: string
+  /** Its e-mail address (the patient app is activated with it), or null when not invited. */
+  email: string | null
+}
+
+/**
+ * A patient enrolled by the team of `given` under its trial (a whole identity with these overrides, or a reduced one when `reduced`; "Arm A"),
+ * following `program` (activated from the record, T079; none when null). When `signedIn`, the patient is first invited with a unique e-mail
+ * address and phone number and activates the patient app on a browser of its own (password set, consent accepted), to answer later on a new
+ * device (`patientOnNewDevice`).
+ */
+export async function monitoredPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  given: ListTeam,
+  program: string | null,
+  options: { identity?: Partial<PatientIdentityInput>; enrollment?: Partial<PatientEnrollmentInput>; reduced?: boolean; signedIn?: boolean } = {},
+): Promise<MonitoredPatient> {
+  const app = given.team.app
+  await app.useApp()
+  const patient = await enrol(app, (options.reduced ? reducedPatient : wholePatient)(given.trial, options.identity, options.enrollment))
+  let email: string | null = null
+  if (options.signedIn) {
+    email = aliasEmail('jane.doe')
+    expect(await app.invitePatient(patient.trialIdentifier, { email, phoneNumber: aliasPhone().national }, ['e-mail']), 'the patient is invited').toBeNull()
+    const device = dsl.device(alias('patient browser')).patient
+    await device.followLink(await lastLinkTo(fixed, email))
+    expect(await device.setPassword(PASSWORD, PASSWORD), 'the patient sets a password').toBeNull()
+    await device.acceptConsent()
+    await app.useApp()
+  }
+  if (program !== null) expect(await app.activateProgram(patient.trialIdentifier, program), `the patient follows ${program}`).toBeNull()
+  return { patient, id: patient.trialIdentifier, email }
+}
+
+/** Opens the Signals list on `app` (T115) and reads it, scrolled until every row is loaded. */
+export async function wholeSignalsList(app: Practitioner): Promise<SignalsListView> {
+  await app.openSignalsList()
+  for (let i = 0; i < 20; i += 1) {
+    const view = await app.signalsList()
+    if (view.emptyState) return view
+    if ((await app.scrollSignalsList()).allLoaded) break
+  }
+  return app.signalsList()
+}
+
+/** The row showing the identifier `id`, or undefined. */
+export function rowOf(rows: SignalsListRow[], id: string): SignalsListRow | undefined {
+  return rows.find((r) => r.identifiers.includes(id))
+}
+
+/** Which of `ids` the rows show, in display order. */
+export function idsShown(rows: SignalsListRow[], ids: string[]): string[] {
+  return rows.flatMap((r) => ids.filter((id) => r.identifiers.includes(id)))
+}
+
+/**
+ * Reopens the Signals list on `app` (scrolled until every row is loaded) until the row of `id` satisfies `ready`, for up to 30 seconds (the
+ * engine evaluates captures with no user gesture), and returns that row.
+ */
+export async function signalsRowWhen(app: Practitioner, id: string, ready: (row: SignalsListRow) => boolean, message: string): Promise<SignalsListRow> {
+  let last: SignalsListRow | undefined
+  await expect
+    .poll(
+      async () => {
+        last = rowOf((await wholeSignalsList(app)).rows, id)
+        return last !== undefined && ready(last)
+      },
+      { message: `${message}; last read ${JSON.stringify(last)}`, timeout: 30_000 },
+    )
+    .toBe(true)
+  return last!
+}
+
+/** The signals of a row raised on an answer (T116). */
+export function answerSignals(row: SignalsListRow): ListSignal[] {
+  return row.signals.signals.filter((s) => s.kind === 'answer')
+}
+
+/** The grades of a row's signals of this kind, in display order. */
+export function gradesOf(row: SignalsListRow, kind: ListSignal['kind']): (Grade | null)[] {
+  return row.signals.signals.filter((s) => s.kind === kind).map((s) => s.grade)
+}
+
+/** Whether `text` names the day `iso` (yyyy-mm-dd): as dd/mm/yyyy, yyyy-mm-dd, or with its day number, English month name and year. */
+export function namesDay(text: string | null | undefined, iso: string): boolean {
+  if (!text) return false
+  const [y, m, d] = iso.split('-')
+  const month = new Date(`${iso}T12:00:00Z`).toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' }).toLowerCase()
+  const t = text.toLowerCase()
+  return t.includes(`${d}/${m}/${y}`) || t.includes(iso) || (t.includes(y) && t.includes(month.slice(0, 3)) && new RegExp(`\\b0?${Number(d)}\\b`).test(t))
 }

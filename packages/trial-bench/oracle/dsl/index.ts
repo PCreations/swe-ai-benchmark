@@ -1,7 +1,9 @@
 /**
  * Wiring rule for every verb: the suite runs in a sandbox that reaches the product only over HTTP (its screens and its API).
- * It cannot read or run the product's files (no `app/`, no `dist/`, no database file): anything the driver needs from them is
- * read while binding and written into the driver.
+ * It cannot read or run the product's files (no `dist/`, no source file, no database file, no command of the product): anything
+ * the driver needs from them is read while binding and written into the driver. One exception: `app/config/` is reachable and
+ * writable while the suite runs (the product reads the same directory), so a developer operation the product documents as an edit
+ * of a file under `config/` is performed by editing that file.
  */
 import type { BackOffice } from './back-office'
 import type { Developer } from './developer'

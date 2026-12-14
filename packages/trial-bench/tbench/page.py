@@ -39,6 +39,7 @@ INCIDENTS = [
     "Hypothèse du juge à partir de T050 : un SMS est attendu au numéro sous forme internationale (+336…). Le ticket dit seulement « à son numéro » ; Méthode l'envoyait au numéro tel que tapé et l'a corrigé au premier tour du QA de T050. Même règle pour les deux bras.",
     "QA de T050 : trois fautes du juge corrigées. M T051 (recherche lancée depuis une vue Patients vide) et N T050 AC5 (initiales « KR » refusées) avant d'atteindre un agent ; N T050 AC9 (le scénario vidait l'e-mail par une opération qu'aucun ticket ne fournit) est parti dans le premier tour de correction de N, avec deux vrais défauts, et disparaît au jugement suivant.",
     "Méthode, T061 : un scénario relançait la graine du produit, que le bac à sable de la suite ne peut pas exécuter (« spawnSync node ENOENT »). Les parties « relancer la graine » de T061, T068 et T089 sont marquées non observables ; le reste est jugé. Faux défaut jamais envoyé à l'agent.",
+    "Méthode, T062 : le pilote neutre lisait la liste des sources de capteurs dans les fichiers compilés du produit, que la suite ne voit pas (5 faux échecs, jamais envoyés à l'agent). Règle ajoutée au DSL : un verbe ne lit jamais les fichiers du produit pendant la suite, il recopie au câblage ce dont il a besoin.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

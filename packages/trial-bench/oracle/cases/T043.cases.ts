@@ -195,7 +195,10 @@ test('T043 AC7 A patient of another area is not reachable', async ({ dsl, fixed 
   judgedFrom('T051')
   const org = await activeOrganization(dsl)
   const p = await enroller(dsl, fixed, { organizations: [org] })
-  await openTrial(dsl, [org], 'AURORA-2')
+  const mine = await openTrial(dsl, [org], 'AURORA-2')
+  // a view holding a patient of its own: whether an empty view offers the search is not what this criterion is about
+  await p.app.useApp()
+  await enrol(p.app, wholePatient(mine))
   const q = await enroller(dsl, fixed, { organizations: [org], area: 'Psychiatry', on: dsl.device('psychiatry').practitioner })
   const mind = await openTrial(dsl, [org], 'MINDSCAPE-1', { therapeuticArea: 'Psychiatry' })
   await q.app.useApp()

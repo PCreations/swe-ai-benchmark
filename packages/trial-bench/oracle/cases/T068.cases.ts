@@ -71,18 +71,7 @@ test('T068 AC2 What the program references exists', async ({ dsl }) => {
   }
 })
 
-test('T068 AC3 Seeding twice is harmless', async ({ dsl }) => {
-  const dev = dsl.developer
-  const snapshot = async () => ({
-    templates: await Promise.all(SEEDED_TEMPLATES.map((t) => dev.programTemplate(t.name))),
-    modules: await Promise.all(['Symptom questionnaire A', 'Symptom questionnaire B', 'Vital signs', 'Daily Living and Wellbeing Questionnaire (30 items)', 'Neurological screening'].map((m) => dev.module(m))),
-  })
-  const before = await snapshot()
-  expect(await dev.runSeed(), 'the seed runs again and succeeds').toBeNull()
-  const after = await snapshot()
-  expect(after.templates, 'the Program Templates are unchanged, identities included').toEqual(before.templates)
-  expect(after.modules, 'the Modules the program references are unchanged').toEqual(before.modules)
-})
+// not observable from the suite: T068 AC3 (Seeding twice is harmless) needs the product's own seed command and database, which the suite cannot reach
 
 test('T068 AC4 The library lists them', async ({ dsl }) => {
   const library = await dsl.developer.programTemplateLibrary()

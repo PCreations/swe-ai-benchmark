@@ -79,8 +79,7 @@ test('T089 AC5 The seeded program carries caps without re-seeding', async ({ dsl
       }
     })
   }
-  expect(await dsl.developer.runSeed(), 'seeding again succeeds').toBeNull()
-  expect(await dsl.developer.programTemplate(QOL_PROGRAM), 'seeding again leaves the library unchanged').toEqual(before)
+  // not observable from the suite: running the product's seed again needs its own command and database, which the suite cannot reach
 })
 
 // not observable: T089 AC6 (A template provisioned without a bound before the change can no longer be activated) - from this change on

@@ -38,6 +38,7 @@ INCIDENTS = [
     "Le 13/12 vers 18h10 UTC : redémarrage du conteneur, chaînes relancées sans effet sur les résultats.",
     "Hypothèse du juge à partir de T050 : un SMS est attendu au numéro sous forme internationale (+336…). Le ticket dit seulement « à son numéro » ; Méthode l'envoyait au numéro tel que tapé et l'a corrigé au premier tour du QA de T050. Même règle pour les deux bras.",
     "QA de T050 : trois fautes du juge corrigées. M T051 (recherche lancée depuis une vue Patients vide) et N T050 AC5 (initiales « KR » refusées) avant d'atteindre un agent ; N T050 AC9 (le scénario vidait l'e-mail par une opération qu'aucun ticket ne fournit) est parti dans le premier tour de correction de N, avec deux vrais défauts, et disparaît au jugement suivant.",
+    "Méthode, T061 : un scénario relançait la graine du produit, que le bac à sable de la suite ne peut pas exécuter (« spawnSync node ENOENT »). Les parties « relancer la graine » de T061, T068 et T089 sont marquées non observables ; le reste est jugé. Faux défaut jamais envoyé à l'agent.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

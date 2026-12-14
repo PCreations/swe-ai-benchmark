@@ -37,6 +37,7 @@ INCIDENTS = [
     "Prolongement T041–T140 : scénarios cachés écrits par lots de 10 pendant la course, figés pour le juge seulement une fois commités. Une vérification de refus faite par requête directe compte désormais comme réussie quand le produit n'offre pas du tout l'opération (rien ne peut alors faire ce qui doit être refusé) ; c'était un faux défaut de Méthode à T042.",
     "Le 13/12 vers 18h10 UTC : redémarrage du conteneur, chaînes relancées sans effet sur les résultats.",
     "Hypothèse du juge à partir de T050 : un SMS est attendu au numéro sous forme internationale (+336…). Le ticket dit seulement « à son numéro » ; Méthode l'envoyait au numéro tel que tapé et l'a corrigé au premier tour du QA de T050. Même règle pour les deux bras.",
+    "QA de T050 : trois fautes du juge corrigées. M T051 (recherche lancée depuis une vue Patients vide) et N T050 AC5 (initiales « KR » refusées) avant d'atteindre un agent ; N T050 AC9 (le scénario vidait l'e-mail par une opération qu'aucun ticket ne fournit) est parti dans le premier tour de correction de N, avec deux vrais défauts, et disparaît au jugement suivant.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

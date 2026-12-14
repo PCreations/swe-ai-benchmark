@@ -1,3 +1,8 @@
+/**
+ * Wiring rule for every verb: the suite runs in a sandbox that reaches the product only over HTTP (its screens and its API).
+ * It cannot read or run the product's files (no `app/`, no `dist/`, no database file): anything the driver needs from them is
+ * read while binding and written into the driver.
+ */
 import type { BackOffice } from './back-office'
 import type { Developer } from './developer'
 import type { PatientAccess } from './patient'

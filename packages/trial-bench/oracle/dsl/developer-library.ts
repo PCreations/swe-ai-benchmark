@@ -439,7 +439,11 @@ export interface DeveloperLibrary {
   /** The whole Observables library as read back. */
   observableLibrary(): Promise<LibraryObservable[]>
 
-  /** The sources the channel's catalogue of sources offers, in order. */
+  /**
+   * The sources the channel's catalogue of sources offers, in order. The tickets leave the catalogue to the product: read it from
+   * the product (its documentation, its source, an endpoint) while binding, and write the values into the driver. The suite runs
+   * in a sandbox that cannot reach the product's files: a verb must never read them at run time.
+   */
   sensorSources(channel: Channel): Promise<string[]>
   /** Provisions a reusable response scale. */
   provisionResponseScale(scale: ResponseScaleInput): Promise<Refusal>

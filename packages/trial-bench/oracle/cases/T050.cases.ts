@@ -76,7 +76,8 @@ test('T050 AC4 The step reads the reduced identity under a de-identifying protoc
 test('T050 AC5 The patient is named by what the record holds', async ({ dsl, fixed }) => {
   const { p, email, phone, openStep } = await invitable(dsl, fixed, true)
   const step = await openStep()
-  expect(standalone(step.patientName, 'K') && standalone(step.patientName, 'R'), `the step names the patient "${step.patientName}"`).toBe(true)
+  // the two initials, joined ("KR") or apart ("K. R."), and nothing else of a name
+  expect(/(^|[^\p{L}])K[^\p{L}]*R([^\p{L}]|$)/iu.test(step.patientName ?? ''), `the step names the patient "${step.patientName}"`).toBe(true)
   await p.app.fillInvitation({ email, phoneNumber: phone.national })
   await p.app.chooseInvitationChannels(['e-mail', 'SMS'])
   expect(await p.app.sendInvitation()).toBeNull()

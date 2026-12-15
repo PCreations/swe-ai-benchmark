@@ -264,15 +264,20 @@ class DevCommands:
         try:
             # the running product may swap any name of its tree for a link: each file is opened once, without following a
             # link, checked on the open descriptor, and that very descriptor is what the sandbox mounts
+            # only these file descriptors reach the sandbox: the tree's own descriptor is closed before anything runs
             tree_fd = os.open(self.app.tree, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-            fds.append(tree_fd)
             binds = []
-            for name in (db.name, f'{db.name}-wal', f'{db.name}-shm'):
-                try:
-                    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=tree_fd)
-                except FileNotFoundError:
-                    continue
-                fds.append(fd)
+            try:
+                opened = []
+                for name in (db.name, f'{db.name}-wal', f'{db.name}-shm'):
+                    try:
+                        fds.append(os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=tree_fd))
+                        opened.append((name, fds[-1]))
+                    except FileNotFoundError:
+                        continue
+            finally:
+                os.close(tree_fd)
+            for name, fd in opened:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                     return {'code': 126, 'stdout': '', 'stderr': f'{name} is not a plain file of the product'}

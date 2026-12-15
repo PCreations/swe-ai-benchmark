@@ -257,15 +257,38 @@ class DevCommands:
     def run(self, script, args, stdin):
         import shlex
         cmd = 'exec pnpm run --silent ' + ' '.join(shlex.quote(x) for x in [script, *args])
+        import stat
         db = Path(self.app.env['DATABASE_URL'].removeprefix('file:'))
-        files = [f for f in (db, Path(f'{db}-wal'), Path(f'{db}-shm')) if f.parent == self.app.tree and f.is_file() and not f.is_symlink()]
-        rw = [(f, f'/tmp/devdb/{f.name}') for f in files] + ([self.app.config] if self.app.config else [])
         env = jail_env({**self.app.env, 'DATABASE_URL': f'file:/tmp/devdb/{db.name}'})
+        fds = []
         try:
-            p = subprocess.run(jail_argv(cmd, rw, self.app.tree, env, ro=[self.app.tree]), cwd=self.app.tree, input=stdin or '', capture_output=True, text=True, timeout=180)
+            # the running product may swap any name of its tree for a link: each file is opened once, without following a
+            # link, checked on the open descriptor, and that very descriptor is what the sandbox mounts
+            tree_fd = os.open(self.app.tree, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fds.append(tree_fd)
+            binds = []
+            for name in (db.name, f'{db.name}-wal', f'{db.name}-shm'):
+                try:
+                    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=tree_fd)
+                except FileNotFoundError:
+                    continue
+                fds.append(fd)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    return {'code': 126, 'stdout': '', 'stderr': f'{name} is not a plain file of the product'}
+                binds += ['--bind-fd', str(fd), f'/tmp/devdb/{name}']
+            if db.parent != self.app.tree or len(binds) == 0:
+                return {'code': 126, 'stdout': '', 'stderr': 'the instance has no database file'}
+            argv = jail_argv(cmd, [self.app.config] if self.app.config else [], self.app.tree, env, ro=[self.app.tree])
+            at = argv.index('--chdir')
+            argv[at:at] = binds
+            p = subprocess.run(argv, cwd=self.app.tree, input=stdin or '', capture_output=True, text=True, timeout=180, pass_fds=fds)
             return {'code': p.returncode, 'stdout': p.stdout[-20000:], 'stderr': p.stderr[-20000:]}
         except subprocess.TimeoutExpired:
             return {'code': 124, 'stdout': '', 'stderr': 'the command did not finish within 180 s'}
+        finally:
+            for fd in fds:
+                os.close(fd)
 
     def close(self):
         DEV_TOKENS.pop(self.app.port + 50, None)

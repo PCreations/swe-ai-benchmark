@@ -102,6 +102,7 @@ test('T014 AC6 Delete a practitioner', async ({ dsl }) => {
 })
 
 test('T014 AC6 Delete a practitioner (in any status, account removed)', async ({ dsl, fixed }) => {
+  test.setTimeout(120_000)
   judgedFrom('T021')
   const bo = dsl.backOffice
   const active = await activePractitioner(dsl, fixed, { on: dsl.device('activation-active').practitioner })

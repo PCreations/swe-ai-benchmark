@@ -47,6 +47,7 @@ INCIDENTS = [
     "Méthode, T081 AC3 (déploiement non ACTIVE) : le scénario vérifiait en plus que le patient ne suit aucun programme, alors que le ticket n'exige ici que le refus, et ce praticien ne voit plus le dossier. Ligne retirée avant le QA T090 ; le défaut silencieux de M à T081 est une faute du juge.",
     "Le 15/12 vers 18h45 UTC : les verbes de chargement par lot des deux pilotes n'attendaient que 1,5 s le lot suivant, trop peu sous la charge du juge en parallèle (T031 AC5 chez M, T032 AC4 chez N, échecs seulement en passe liée). Attentes relevées à 8 s dans les deux pilotes, à l'identique, sans changer ce qu'ils vérifient.",
     "Le 15/12 vers 20h05 UTC : un navigateur du juge tué par manque de mémoire (deux juges et un liant en parallèle, 16 Go). Le navigateur de la suite tourne désormais sans GPU, ce qui ne change rien à ce qui est vérifié.",
+    "T014 AC6 (suppression d'un praticien dans chaque statut) : trois activations de compte et quatre suppressions dans le délai par défaut de 45 s ; sous charge, M dépasse (T081, T085). Délai porté à 120 s, comme les autres scénarios lourds.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

@@ -771,6 +771,8 @@ export interface FollowingPatient {
   phone: { national: string; e164: string } | null
   /** The patient app signed in as the patient (default patient browser), when asked. */
   app: Patient | null
+  /** The test clock once the patient is set up: what reached the patient before (the invitation, the activation) is not the program's. */
+  settledAt?: string
 }
 
 /**
@@ -797,7 +799,7 @@ export async function followingPatient(
   }
   await team.app.useApp()
   expect(await team.app.activateProgram(given.patient.trialIdentifier, program), `the patient follows ${program}`).toBeNull()
-  return given
+  return { ...given, settledAt: await fixed.clock.now() }
 }
 
 /** A patient (reduced identity, Cohort 1) of a new program team on AURORA-2, following the Quality of Life follow-up program (T068, T079). */
@@ -813,10 +815,13 @@ export async function pose(app: Practitioner, trialIdentifier: string, day: stri
   expect(await app.requestEventAddition(trialIdentifier, { type, subType, day }), `the ${subType ?? type} of ${day} is posed`).toBeNull()
 }
 
-/** The messages sent to `address` after `from` and up to `to` (instants), in the order sent. */
+/** The test clock keeps running once moved: what a move to an instant makes happen is stamped just after it, within this margin. */
+const MOVE_MARGIN_MS = 60_000
+
+/** The messages sent to `address` after `from` and up to `to` (instants, each taken with the margin of a clock move), in the order sent. */
 export async function messagesBetween(fixed: Fixed, address: string, from: string, to: string): Promise<SentMessage[]> {
-  const low = Date.parse(from)
-  const high = Date.parse(to)
+  const low = Date.parse(from) + MOVE_MARGIN_MS
+  const high = Date.parse(to) + MOVE_MARGIN_MS
   return (await fixed.outbox.to(address)).filter((m) => Date.parse(m.sentAt) > low && Date.parse(m.sentAt) <= high)
 }
 
@@ -852,7 +857,8 @@ export async function trialColleagueOf(dsl: Dsl, fixed: Fixed, of: Enroller, tri
 }
 
 /** Every message sent to the patient (its e-mail address and its phone number, when on record) after `from` and up to `to`. */
-export async function messagesToPatient(fixed: Fixed, patient: { email: string | null; phone: { e164: string } | null }, from: string, to: string): Promise<SentMessage[]> {
+export async function messagesToPatient(fixed: Fixed, patient: { email: string | null; phone: { e164: string } | null; settledAt?: string }, from: string, to: string): Promise<SentMessage[]> {
+  if (patient.settledAt && Date.parse(patient.settledAt) > Date.parse(from)) from = patient.settledAt
   return [
     ...(patient.email ? await messagesBetween(fixed, patient.email, from, to) : []),
     ...(patient.phone ? await messagesBetween(fixed, patient.phone.e164, from, to) : []),

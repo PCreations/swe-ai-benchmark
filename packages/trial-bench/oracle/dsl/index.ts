@@ -4,9 +4,10 @@
  * them is read while binding and written into the driver. Two exceptions. `app/config/` is reachable and writable while the
  * suite runs (the product reads the same directory), so a developer operation the product documents as an edit of a file
  * under `config/` is performed by editing that file. A developer operation the product provides as a command (a script of its
- * `package.json`) is run through the bench's command channel: POST `${process.env.DEV_COMMAND_URL}/run` with
- * `{ script, args, stdin? }` runs `pnpm run <script> <args>` in the product's own sandbox, against the instance the scenario
- * drives, and answers `{ code, stdout, stderr }`. */
+ * `package.json`) is run through the bench's command channel: POST `${process.env.DEV_COMMAND_URL}/run` with the header
+ * `Authorization: Bearer ${process.env.DEV_COMMAND_TOKEN}` and `{ script, args, stdin? }` runs `pnpm run <script> <args>` in the
+ * product's own sandbox (its files read-only, the instance's database and `config/` writable), against the instance the
+ * scenario drives, and answers `{ code, stdout, stderr }`. */
 import type { BackOffice } from './back-office'
 import type { Developer } from './developer'
 import type { PatientAccess } from './patient'

@@ -183,11 +183,85 @@ def expected(step):
 
 # ---------------------------------------------------------------- judgment
 
+class DevCommands:
+    """The developer operations the product documents as commands (its package.json scripts), offered to the judged
+    suite over HTTP: POST /run {"script", "args": [...], "stdin"?} runs `pnpm run <script> <args>` in the product's own
+    sandbox, against this instance's database, and answers {"code", "stdout", "stderr"}. The suite never sees `app/`;
+    the command runs with exactly the product server's rights."""
+    DENIED = {'start', 'dev', 'build', 'preinstall', 'install', 'postinstall', 'prepare', 'prestart', 'prebuild'}
+
+    def __init__(self, app):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        lock, outer = threading.Lock(), self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                if self.path != '/run':
+                    return self.answer(404, {'error': 'POST /run only'})
+                try:
+                    n = int(self.headers.get('Content-Length') or 0)
+                    if n > 1 << 20:
+                        return self.answer(413, {'error': 'request too large'})
+                    req = json.loads(self.rfile.read(n) or b'{}')
+                    script, args, stdin = req.get('script'), req.get('args') or [], req.get('stdin')
+                    if not isinstance(script, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args) or not (stdin is None or isinstance(stdin, str)):
+                        return self.answer(400, {'error': 'expected {"script": string, "args": [string], "stdin"?: string}'})
+                    scripts = outer.scripts()
+                    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9:._-]*', script) or script in outer.DENIED or script not in scripts:
+                        return self.answer(400, {'error': f'not a developer command of the product: {script!r}', 'scripts': sorted(k for k in scripts if k not in outer.DENIED)})
+                    with lock:
+                        res = outer.run(script, args, stdin)
+                    return self.answer(200, res)
+                except Exception as e:
+                    return self.answer(500, {'error': str(e)[:500]})
+
+        self.app = app
+        self.server = ThreadingHTTPServer(('127.0.0.1', app.port + 50), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def scripts(self):
+        pkg = self.app.tree / 'package.json'
+        if pkg.is_symlink() or not pkg.is_file():
+            return {}
+        try:
+            data = json.loads(pkg.read_text())
+        except Exception:
+            return {}
+        return data.get('scripts') or {} if isinstance(data, dict) else {}
+
+    def run(self, script, args, stdin):
+        import shlex
+        cmd = 'exec pnpm run --silent ' + ' '.join(shlex.quote(x) for x in [script, *args])
+        rw = [self.app.tree] + ([self.app.config] if self.app.config else [])
+        try:
+            p = subprocess.run(jail_argv(cmd, rw, self.app.tree, jail_env(self.app.env)), cwd=self.app.tree, input=stdin or '', capture_output=True, text=True, timeout=180)
+            return {'code': p.returncode, 'stdout': p.stdout[-20000:], 'stderr': p.stderr[-20000:]}
+        except subprocess.TimeoutExpired:
+            return {'code': 124, 'stdout': '', 'stderr': 'the command did not finish within 180 s'}
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class App:
     """The chain's product, built and started from a commit, as the README says it runs."""
 
     def __init__(self, tree, port, log, db='judge.db'):
-        self.tree, self.port, self.log, self.proc = tree, port, log, None
+        self.tree, self.port, self.log, self.proc, self.commands = tree, port, log, None, None
         self.config = None  # a bench-owned copy of the product's config/, mounted over it once built
         self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/{db}'}
 
@@ -261,6 +335,7 @@ class App:
             if probe.connect_ex(('127.0.0.1', self.port)) == 0:
                 raise SystemExit(f'port {self.port} is already in use: stop what listens there before judging')
         self.mount_point()
+        self.commands = DevCommands(self)
         self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree] + ([self.config] if self.config else []), self.tree, jail_env(self.env)), cwd=self.tree,
                                      stdout=open(self.log.with_suffix('.run.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(120):
@@ -276,6 +351,9 @@ class App:
     def stop(self):
         """The sandbox runs the product in a session of its own: stopping the sandbox's group does not reach it, so
         whatever listens on the port goes too, and the port must be free before the next judgment."""
+        if self.commands:
+            self.commands.close()
+            self.commands = None
         if self.proc and self.proc.poll() is None:
             os.killpg(self.proc.pid, signal.SIGTERM)
             try:
@@ -332,7 +410,7 @@ def run_suite(suite, ports, out, config=None):
         args = ' '.join(str(f.relative_to(suite)) for f in shares[k])
         # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
         p = jailed(f'npx playwright test --retries=1 --output=test-results-{k} {args}', [suite] + ([config] if config else []), suite,
-                   {'APP_URL': f'http://localhost:{ports[k]}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+                   {'APP_URL': f'http://localhost:{ports[k]}', 'DEV_COMMAND_URL': f'http://localhost:{ports[k] + 50}', 'ORACLE_REPORT': str(report)}, timeout=5400)
         try:
             data = json.loads(report.read_text()) if report.exists() and not report.is_symlink() else None
         except Exception:
@@ -402,10 +480,10 @@ Rules, all mandatory:
 3. Do not skip or weaken any scenario.
 4. Speed: the test database is shared by every scenario of a run and keeps growing. Each verb finds the data it needs directly: through the screen's search or filters, a link to the record, or the identifier or name the scenario gave it. Never scan a whole table or list row by row, cell by cell. A verb that takes more than a few seconds is a defect of the driver, not of the product: make it fast.
 5. Time: the whole suite takes a long time and the judge runs it again after you, so never run the whole suite yourself. `suite/report.json` holds the results of the run you were called for: run only the files of the scenarios that failed there, plus the files whose verbs you changed, and stop when they are settled.
-7. The judged run reaches the product only over HTTP (its screens and its API), from a sandbox that cannot see `app/`: your shell sees `app/`, the judged suite does not. The driver must never read, require or execute anything under `app/` (no `dist/`, no source file, no database, no command of the product) while it runs; what it needs from them, read it now and write the values into the driver. One exception: `app/config/` is reachable and writable in the judged run (the product reads the same directory), so a developer operation the product documents as an edit of a file under `config/` is done by editing that file.
+7. The judged run reaches the product only over HTTP (its screens and its API), from a sandbox that cannot see `app/`: your shell sees `app/`, the judged suite does not. The driver must never read, require or execute anything under `app/` (no `dist/`, no source file, no database) while it runs; what it needs from them, read it now and write the values into the driver. Two exceptions. `app/config/` is reachable and writable in the judged run (the product reads the same directory), so a developer operation the product documents as an edit of a file under `config/` is done by editing that file. A developer operation the product provides as a command (a script of its `package.json`) is run through the bench's command channel: `await request.post(`${{process.env.DEV_COMMAND_URL}}/run`, {{ data: {{ script: 'the:script', args: ['...'], stdin: '...' }} }})` runs `pnpm run the:script ...args` in the product's own sandbox against the instance the scenario drives, and answers `{{ code, stdout, stderr }}` (stdin optional; a bad script name answers 400 with the list of scripts). Set DEV_COMMAND_URL={dev_url} when you run the suite against {url}.
 {prev}
 Run the suite with:
-  cd suite && export PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers && APP_URL={url} npx playwright test
+  cd suite && export PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers && APP_URL={url} DEV_COMMAND_URL={dev_url} npx playwright test
 (the browsers are installed in /opt/pw-browsers; nothing can be downloaded).
 If your shell cannot reach {url}, run your own instance of the built product instead and point APP_URL at it:
   cd app && export DATABASE_URL=file:$TMPDIR/binder.db PORT={own_port} BENCH_TEST_MODE=1 && pnpm db:migrate && pnpm db:seed && (pnpm start > $TMPDIR/app.log 2>&1 &)
@@ -451,7 +529,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
                                    if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'report.json', 'test-results')}
             before = digest(odir / 'suite')
-            o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note, own_port=port + 1000),
+            o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', dev_url=f'http://localhost:{port + 50}', prev=note, own_port=port + 1000),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
                             root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers'), str(ROOT / 'stage')), allowed_domains=('localhost',),
                             **BINDER_CAPS))

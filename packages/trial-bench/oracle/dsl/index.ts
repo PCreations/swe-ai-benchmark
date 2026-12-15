@@ -1,10 +1,12 @@
 /**
  * Wiring rule for every verb: the suite runs in a sandbox that reaches the product only over HTTP (its screens and its API).
- * It cannot read or run the product's files (no `dist/`, no source file, no database file, no command of the product): anything
- * the driver needs from them is read while binding and written into the driver. One exception: `app/config/` is reachable and
- * writable while the suite runs (the product reads the same directory), so a developer operation the product documents as an edit
- * of a file under `config/` is performed by editing that file.
- */
+ * It cannot read or run the product's files (no `dist/`, no source file, no database file): anything the driver needs from
+ * them is read while binding and written into the driver. Two exceptions. `app/config/` is reachable and writable while the
+ * suite runs (the product reads the same directory), so a developer operation the product documents as an edit of a file
+ * under `config/` is performed by editing that file. A developer operation the product provides as a command (a script of its
+ * `package.json`) is run through the bench's command channel: POST `${process.env.DEV_COMMAND_URL}/run` with
+ * `{ script, args, stdin? }` runs `pnpm run <script> <args>` in the product's own sandbox, against the instance the scenario
+ * drives, and answers `{ code, stdout, stderr }`. */
 import type { BackOffice } from './back-office'
 import type { Developer } from './developer'
 import type { PatientAccess } from './patient'

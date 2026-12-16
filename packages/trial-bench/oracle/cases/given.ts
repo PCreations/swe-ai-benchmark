@@ -695,10 +695,10 @@ export function sameInstant(a: string | null | undefined, b: string): boolean {
  * A request on `module` whose window opens `open` days from the control point date at 10:00 (the Program Template's time zone) and closes
  * as `close` says (by default one day after the control point date, a day with no time of day), with these reminders (none by default).
  */
-export function engineRequest(module: string, options: { open?: number; close?: WindowClose; reminders?: Reminders } = {}): RequestInput {
+export function engineRequest(module: string, options: { open?: number; close?: WindowClose; reminders?: Reminders; openingTime?: string } = {}): RequestInput {
   return {
     module,
-    window: { open: daysOffset(options.open ?? 0), close: options.close ?? closeAfter(1), openingTime: '10:00', closingTime: null },
+    window: { open: daysOffset(options.open ?? 0), close: options.close ?? closeAfter(1), openingTime: options.openingTime ?? '10:00', closingTime: null },
     ...(options.reminders ? { reminders: options.reminders } : {}),
   }
 }

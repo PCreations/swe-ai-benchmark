@@ -109,15 +109,16 @@ test('T090 AC3 Adding an event that anchors nothing', async ({ dsl, fixed }) => 
 
 test('T090 AC5 Status computed from the owed captures (missed and canceled)', async ({ dsl, fixed }) => {
   test.setTimeout(150_000)
-  // one control point owing two captures: one opening on its day and closing the day after, one opening and closing two days after it
-  const g = await monitored(dsl, fixed, ([a, b]) => [{ offset: 0, requests: [engineRequest(a), engineRequest(b, { open: 2, close: closeAfter(2) })] }], { count: 2 })
+  // one control point owing two captures, both opening on its day (a window never opens after its control point, T067) and closing the
+  // day after: the first at 10:00, the second at 18:00
+  const g = await monitored(dsl, fixed, ([a, b]) => [{ offset: 0, requests: [engineRequest(a), engineRequest(b, { openingTime: '18:00' })] }], { count: 2 })
   await pose(g.team.app, g.id, X)
   await pose(g.team.app, g.id, day(7))
   await g.team.app.openPatient(g.id)
   await g.team.app.openAgenda()
   await cancelEventOn(g.team.app, day(7))
   await fixed.clock.set(at(0, '10:05'))
-  // the clock then jumps over the whole window of the second capture: it opens and closes with nothing sent
+  // the first capture is sent at 10:00; the clock then jumps over the whole window of the second: it opens and closes with nothing sent
   await fixed.clock.set(at(3, '08:00'))
   await agendaStatus(dsl, g, X, 'missed', 'a control point owing one EXPIRED and one MISSED capture reads missed')
   await agendaStatus(dsl, g, day(7), 'canceled', 'a control point whose anchoring event is cancelled reads canceled')
@@ -126,11 +127,12 @@ test('T090 AC5 Status computed from the owed captures (missed and canceled)', as
 test('T090 AC5 Status computed from the owed captures (open, partial and complete)', async ({ dsl, fixed }) => {
   judgedFrom('T095')
   test.setTimeout(240_000)
-  // each control point owes Module A (opening on its day, closing 3 days after) and Module B (opening and closing the day after it)
+  // each control point owes Module A (opening on its day at 10:00, closing 3 days after) and Module B (opening on its day at 18:00, closing
+  // the day after): a window never opens after its control point (T067)
   const g = await monitored(
     dsl,
     fixed,
-    ([a, b]) => [{ offset: 0, requests: [engineRequest(a, { close: closeAfter(3) }), engineRequest(b, { open: 1, close: closeAfter(1) })] }],
+    ([a, b]) => [{ offset: 0, requests: [engineRequest(a, { close: closeAfter(3) }), engineRequest(b, { openingTime: '18:00' })] }],
     { count: 2, signedIn: true },
   )
   const [a, b] = g.modules

@@ -605,18 +605,34 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         app.stop()
 
 
+def judge_once_kept(chain, step, ws, rev, d, launch, Spec, model, effort, key):
+    """judge_once, kept on disk once finished: a judgment of the same revision that a restart interrupted later (an
+    appeal, the next step) is read back instead of being run again, so a long judgment is never lost to a restart."""
+    kept = d / 'judgment.json'
+    if kept.exists():
+        k = json.loads(kept.read_text())
+        if k.get('rev') == rev and k.get('key') == key:
+            drv = d / 'driver-kept'
+            return k['s'], k['b'], (drv if k['driver'] and drv.exists() else None)
+    s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=key)
+    if drv and drv.exists():
+        copy_driver(drv, d / 'driver-kept')
+    kept.write_text(json.dumps({'rev': rev, 'key': key, 's': s, 'b': b, 'driver': bool(drv and drv.exists())}))
+    return s, b, (d / 'driver-kept' if drv and drv.exists() else None)
+
+
 def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort, appeal=True):
     """A failure the first binding leaves is judged again by a fresh binder before it counts, unless an earlier
     judgment of this ticket already confirmed it. The better binding judges and serves the next ticket."""
     d.mkdir(parents=True, exist_ok=True)
-    s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=chain)
+    s, b, drv = judge_once_kept(chain, step, ws, rev, d, launch, Spec, model, effort, key=chain)
     binders = [b] if b else []
     names = {x['title'] for x in s['failed']}
     # beyond QA reports, a burst of regressions is the mark of a binding that did not follow a UI change: appeal it too
     burst = sum(x['kind'] == 'regression' for x in s['failed'] if x['title'] not in confirmed) >= 3
     if (appeal or burst) and s['build_ok'] and names - confirmed and b:
         (d / 'appeal').mkdir(exist_ok=True)
-        s2, b2, drv2 = judge_once(chain, step, ws, rev, d / 'appeal', launch, Spec, model, effort, key=chain + '-ap')
+        s2, b2, drv2 = judge_once_kept(chain, step, ws, rev, d / 'appeal', launch, Spec, model, effort, key=chain + '-ap')
         if b2:
             binders.append(b2)
         if len(s2['failed']) < len(s['failed']):

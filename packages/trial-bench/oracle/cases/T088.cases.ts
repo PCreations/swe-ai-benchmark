@@ -119,7 +119,9 @@ test('T088 AC4 An impossible chain is refused at provisioning', async ({ dsl }) 
     expect(refusal, `${what} is refused`).toBeTruthy()
     const step = template.scenarios[0].steps[0]
     const controlPoint = step.kind === 'explicit' ? step.controlPoints[0].id : ''
-    expect(holds(refusal, module) || holds(refusal, controlPoint), `${what}: the error names the request (its Module or its control point), read "${refusal}"`).toBe(true)
+    // the Module may be named by its name or by its identifier, the same words joined differently
+    const named = (text: string | null, name: string) => !!name && fold(text ?? '').replace(/[^\p{L}\p{N}]/gu, '').includes(fold(name).replace(/[^\p{L}\p{N}]/gu, ''))
+    expect(named(refusal, module) || named(refusal, controlPoint), `${what}: the error names the request (its Module or its control point), read "${refusal}"`).toBe(true)
     expect(await dsl.developer.programTemplate(template.name), `${what}: no Program Template is added`).toBeNull()
   }
   const fits = engineTemplate('Possible chain', [{ offset: 0, requests: [engineRequest(module, { close: closeAfter(2), reminders: chain(days(1), null, 1) })] }])

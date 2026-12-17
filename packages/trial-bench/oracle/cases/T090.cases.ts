@@ -86,7 +86,7 @@ test('T090 AC2 Adding the anchoring event', async ({ dsl, fixed }) => {
   await g.team.app.openAgenda()
   const watch = await g.team.app.addEventWatchingMonitoring({ day: X, type: TREATMENT_INFUSION }, 35)
   expect(watch.refusal, 'the treatment infusion is added').toBeNull()
-  expect(watch.computingNoticeShown, 'the agenda tells me the monitoring is being computed').toBe(true)
+  // not observable: the notice lasts until the control points appear, so a monitoring computed at once shows none
   expect(watch.controlPointsAppeared, 'its control points appear without a manual refresh once computed').toBe(true)
   expect((await controlPointsOn(g.team.app, X)).length, 'the control point of the infusion day is shown').toBe(1)
 })

@@ -456,8 +456,11 @@ def run_suite(suite, ports, out, config=None):
         report.unlink(missing_ok=True)
         args = ' '.join(str(f.relative_to(suite)) for f in shares[k])
         # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
-        p = jailed(f'npx playwright test --retries=1 --output=test-results-{k} {args}', [suite] + ([config] if config else []), suite,
-                   {'APP_URL': f'http://localhost:{ports[k]}', 'DEV_COMMAND_URL': f'http://localhost:{ports[k] + 50}', 'DEV_COMMAND_TOKEN': DEV_TOKENS.get(ports[k] + 50, ''), 'ORACLE_REPORT': str(report)}, timeout=10800)
+        try:
+            p = jailed(f'npx playwright test --retries=1 --output=test-results-{k} {args}', [suite] + ([config] if config else []), suite,
+                       {'APP_URL': f'http://localhost:{ports[k]}', 'DEV_COMMAND_URL': f'http://localhost:{ports[k] + 50}', 'DEV_COMMAND_TOKEN': DEV_TOKENS.get(ports[k] + 50, ''), 'ORACLE_REPORT': str(report)}, timeout=10800)
+        except subprocess.TimeoutExpired:  # a binding that breaks most verbs runs past any limit: its share counts as failed
+            return None, f'share {k} ran past its time limit'
         try:
             data = json.loads(report.read_text()) if report.exists() and not report.is_symlink() else None
         except Exception:

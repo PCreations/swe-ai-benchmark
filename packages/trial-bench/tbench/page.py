@@ -55,6 +55,7 @@ INCIDENTS = [
     "Le 17/12 vers 6h10 UTC : le jugement QA T090 de N a dépassé la limite de 90 minutes par passe. Les attentes de fin de liste relevées à 8 s le 15/12 s'additionnaient quand un pilote parcourt une liste jusqu'au bout ; ramenées à 3 s dans les deux pilotes, limite d'une passe portée à 3 h. Un jugement terminé est désormais gardé sur disque et relu après un redémarrage du conteneur.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
+    "Le 17/12 vers 18h UTC : un scénario réussi avec le pilote déjà lié puis perdu par le nouveau binding (timeouts, passe hors délai) comptait comme défaut du produit. Trois défauts fantômes (T010 AC5, T014 AC4, T043 AC2) ont atteint M en manche QA 8 de T090 ; chez N, la passe liée hors délai aurait signalé 556 régressions. Le juge crédite désormais tout scénario réussi en direct ; N relancé, M relancé au jugement de la manche 8.",
 ]
 
 

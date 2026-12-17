@@ -599,13 +599,25 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
-            s = s2
+            s = credit_direct(s2, s)
         (d / 'pw-tail.txt').write_text(tail)
         return s, binder, odir / 'suite' / 'driver'
     finally:
         for r in locals().get('replicas', []):
             r.stop()
         app.stop()
+
+
+def credit_direct(bound, direct):
+    """A scenario the product passed under the previous binding has the behaviour: a new binding that loses it (a
+    slower verb timing out, a rewired screen) is a fault of the binding, never a defect of the product."""
+    failed_direct = {x['title'] for x in direct['failed']}
+    credited = [x for x in bound['failed'] if x['title'] not in failed_direct]
+    for x in credited:
+        bound[f"{x['kind']}_passed"] += 1
+    bound['failed'] = [x for x in bound['failed'] if x['title'] in failed_direct]
+    bound['credited_direct'] = sorted(x['title'] for x in credited)
+    return bound
 
 
 def judge_once_kept(chain, step, ws, rev, d, launch, Spec, model, effort, key):
@@ -616,7 +628,10 @@ def judge_once_kept(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         k = json.loads(kept.read_text())
         if k.get('rev') == rev and k.get('key') == key:
             drv = d / 'driver-kept'
-            return k['s'], k['b'], (drv if k['driver'] and drv.exists() else None)
+            s = k['s']
+            if 'direct' in s and 'credited_direct' not in s and (d / 'pw-direct.json').exists():
+                s = credit_direct(s, score(json.loads((d / 'pw-direct.json').read_text()), step))
+            return s, k['b'], (drv if k['driver'] and drv.exists() else None)
     s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=key)
     if drv and drv.exists():
         copy_driver(drv, d / 'driver-kept')

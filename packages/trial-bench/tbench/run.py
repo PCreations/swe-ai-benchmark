@@ -565,7 +565,17 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         listed = jailed('npx playwright test --list', [odir / 'suite'], odir / 'suite', {'APP_URL': f'http://localhost:{port}'}, timeout=600)
         if listed.returncode:  # the suite itself does not load: a fault of the bench, never a judgment of the product
             raise SystemExit(f'{chain} {step}: the suite does not load: {(listed.stdout + listed.stderr)[-1500:]}')
-        report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config)
+        import hashlib
+        tree_hash = lambda root: hashlib.sha256(b''.join(str(q.relative_to(root)).encode() + q.read_bytes() for q in sorted(root.rglob('*')) if q.is_file())).hexdigest() if root.exists() else ''
+        # each finished stage of a judgment is kept, so a restart of the container resumes it instead of starting over
+        stage_key = {'rev': rev, 'key': key, 'driver': tree_hash(drivers)}
+        direct_done = d / 'direct-done.json'
+        if direct_done.exists() and json.loads(direct_done.read_text()) == stage_key and (d / 'pw-direct.json').exists():
+            report, tail = json.loads((d / 'pw-direct.json').read_text()), (d / 'pw-tail.txt').read_text() if (d / 'pw-tail.txt').exists() else ''
+        else:
+            report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config)
+            if report is not None and (d / 'pw-direct.json').exists():
+                direct_done.write_text(json.dumps(stage_key))
         s = score(report, step)
         binder = None
         if s['failed']:
@@ -575,9 +585,20 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             if drivers.exists():
                 note = ('6. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
                         'extend and adapt it rather than starting over. Every NOT_PROVIDED it throws is a claim about that previous state: check each one again against the product as it is now before keeping it.\n')
-            import hashlib
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
                                    if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'report.json', 'test-results')}
+            bind_done, bind_kept = d / 'bind-done.json', d / 'driver-bound-kept'
+            if bind_done.exists() and json.loads(bind_done.read_text()).get('stage') == stage_key and bind_kept.exists():
+                binder = json.loads(bind_done.read_text())['binder']
+                drv_tmp = odir / 'driver-bound'
+                copy_driver(bind_kept, drv_tmp)
+                prepare_suite(odir / 'suite', step, drv_tmp)
+                report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
+                s2 = score(report, step)
+                s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
+                s = credit_direct(s2, s)
+                (d / 'pw-tail.txt').write_text(tail)
+                return s, binder, odir / 'suite' / 'driver'
             before = digest(odir / 'suite')
             o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', dev_url=f'http://localhost:{port + 50}', dev_token=DEV_TOKENS.get(port + 50, ''), prev=note, own_port=port + 1000),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
@@ -596,6 +617,8 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             binder['touched_outside'] = touched + outside
             if outside:
                 git(odir / 'app', 'checkout', '-q', '--', '.', check=False)
+            copy_driver(drv_tmp, bind_kept)
+            bind_done.write_text(json.dumps({'stage': stage_key, 'binder': binder}))
             report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}

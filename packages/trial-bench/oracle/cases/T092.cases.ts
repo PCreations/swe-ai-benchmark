@@ -1,5 +1,5 @@
 import type { Dsl } from '../dsl'
-import { test, retiredBy, expect, alias, type Fixed } from '../fixed'
+import { test, retiredBy, judgedFrom, expect, alias, type Fixed } from '../fixed'
 import {
   closeAfter,
   countOf,
@@ -73,6 +73,7 @@ test('T092 AC2 Only sent questionnaires are listed (none before its window opens
 })
 
 test('T092 AC3 An answered questionnaire leaves the pending list', async ({ dsl, fixed }) => {
+  judgedFrom('T095')  // answering a questionnaire is delivered by T094 and T095
   test.setTimeout(150_000)
   const g = await journalPatient(dsl, fixed, ([m]) => [{ offset: 0, requests: [engineRequest(m)] }])
   await fixed.clock.set(at(0))
@@ -93,6 +94,7 @@ async function twoPatients(dsl: Dsl, fixed: Fixed): Promise<{ a: Engine; b: Engi
 }
 
 test('T092 AC4 I only see my own questionnaires', async ({ dsl, fixed }) => {
+  judgedFrom('T095')  // answering a questionnaire is delivered by T094 and T095
   test.setTimeout(240_000)
   const { a, b } = await twoPatients(dsl, fixed)
   const appB = await patientOnNewDevice(dsl, b.email!)

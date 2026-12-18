@@ -43,7 +43,7 @@ def chain_name(arm, rep):
     return f'{arm}-r{rep}'
 
 
-SHARDS = 2  # instances of the product the suite is split across: two chains share 4 cores, and 3 each caused timeouts
+SHARDS = int(os.environ.get('TB_SHARDS', '2'))  # instances of the product the suite is split across: two chains share 4 cores, and 3 each caused timeouts
 
 
 def shard_port(port, k):
@@ -570,8 +570,13 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         # each finished stage of a judgment is kept, so a restart of the container resumes it instead of starting over
         stage_key = {'rev': rev, 'key': key, 'driver': tree_hash(drivers)}
         direct_done = d / 'direct-done.json'
-        if direct_done.exists() and json.loads(direct_done.read_text()) == stage_key and (d / 'pw-direct.json').exists():
-            report, tail = json.loads((d / 'pw-direct.json').read_text()), (d / 'pw-tail.txt').read_text() if (d / 'pw-tail.txt').exists() else ''
+        # an appeal runs the same revision under the same previous driver: the first judgment's direct run is its own
+        done_at = [x for x in (d, d.parent) if (x / 'direct-done.json').exists() and (x / 'pw-direct.json').exists()
+                   and {**json.loads((x / 'direct-done.json').read_text()), 'key': key} == stage_key]
+        if done_at:
+            if done_at[0] != d:
+                shutil.copy(done_at[0] / 'pw-direct.json', d / 'pw-direct.json')
+            report, tail = json.loads((done_at[0] / 'pw-direct.json').read_text()), ''
         else:
             report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config)
             if report is not None and (d / 'pw-direct.json').exists():

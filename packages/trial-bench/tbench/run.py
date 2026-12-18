@@ -542,11 +542,12 @@ If your shell cannot reach {url}, run your own instance of the built product ins
 
 
 def second_look(suite, port, s, config=None):
-    """A scenario that failed only by running out of time (a navigation or the scenario itself) is run once more,
-    alone against one instance: an instance stalled by the load of the shared run is a fault of the bench, and a
-    scenario that then passes is counted as passed."""
+    """A scenario that failed only by running out of time (a navigation or the scenario itself) or by losing its
+    browser (killed for memory) is run once more, alone against one instance: an instance stalled by the load of the
+    shared run is a fault of the bench, and a scenario that then passes is counted as passed."""
     import shlex
-    timed_out = [x for x in s['failed'] if x['ran'] and x['message'].startswith(('TimeoutError', 'Test timeout'))]
+    stalled = ('TimeoutError', 'Test timeout', 'Error: Target page, context or browser has been closed', 'Target page, context or browser has been closed')
+    timed_out = [x for x in s['failed'] if x['ran'] and x['message'].startswith(stalled)]
     if not timed_out:
         return s
     report = suite / '.report-second.json'

@@ -58,6 +58,7 @@ INCIDENTS = [
     "Le 17/12 vers 18h UTC : un scénario réussi avec le pilote déjà lié puis perdu par le nouveau binding (timeouts, passe hors délai) comptait comme défaut du produit. Trois défauts fantômes (T010 AC5, T014 AC4, T043 AC2) ont atteint M en manche QA 8 de T090 ; chez N, la passe liée hors délai aurait signalé 556 régressions. Le juge crédite désormais tout scénario réussi en direct ; N relancé, M relancé au jugement de la manche 8.",
     "T092 AC3 et AC4 : les scénarios exigeaient de répondre au questionnaire, ce que le ticket renvoie à T094 et T095. Ils sont jugés à partir de T095 ; les deux défauts relevés chez N à T092 (le 18/12) ont été retirés.",
     "Le 18/12 : le conteneur redémarre toutes les 30 min à 3 h, plus vite qu'un jugement QA avec appel. Un jugement reprend désormais à sa dernière étape terminée (passe directe, binder), l'appel reprend la passe directe du premier jugement, et une chaîne seule répartit la suite sur 4 instances.",
+    "Le 18/12 vers 14h20 UTC : les nouveaux scénarios de T093 puis T095 échouaient dans la passe liée sur un chargement de page au-delà de 15 s, tous sur une même instance bloquée (ceux de T093 passent au jugement suivant). Un scénario qui n'échoue que par dépassement de temps est désormais rejoué une fois, seul, sur une instance ; il compte comme réussi s'il y passe.",
 ]
 
 

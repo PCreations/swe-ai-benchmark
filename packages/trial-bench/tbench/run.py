@@ -541,6 +541,31 @@ If your shell cannot reach {url}, run your own instance of the built product ins
 (one file: add its path, e.g. `cases/T003.cases.ts`). Stop when every failure left is a real difference of behaviour of the product (or a NOT_PROVIDED). In your final message, list each scenario still failing with its cause in one line."""
 
 
+def second_look(suite, port, s, config=None):
+    """A scenario that failed only by running out of time (a navigation or the scenario itself) is run once more,
+    alone against one instance: an instance stalled by the load of the shared run is a fault of the bench, and a
+    scenario that then passes is counted as passed."""
+    import shlex
+    timed_out = [x for x in s['failed'] if x['ran'] and x['message'].startswith(('TimeoutError', 'Test timeout'))]
+    if not timed_out:
+        return s
+    report = suite / '.report-second.json'
+    report.unlink(missing_ok=True)
+    pattern = '|'.join(re.escape(x['title']) + '$' for x in timed_out)
+    try:
+        jailed(f'npx playwright test --retries=0 --workers=1 --output=test-results-second -g {shlex.quote(pattern)}', [suite] + ([config] if config else []), suite,
+               {'APP_URL': f'http://localhost:{port}', 'DEV_COMMAND_URL': f'http://localhost:{port + 50}', 'DEV_COMMAND_TOKEN': DEV_TOKENS.get(port + 50, ''), 'ORACLE_REPORT': str(report)}, timeout=3600)
+        seen, _ = results_of(json.loads(report.read_text())) if report.exists() and not report.is_symlink() else ({}, {})
+    except (subprocess.TimeoutExpired, ValueError):
+        seen = {}
+    passed = [x for x in timed_out if seen.get(x['title'])]
+    for x in passed:
+        s[f"{x['kind']}_passed"] += 1
+    s['failed'] = [x for x in s['failed'] if x not in passed]
+    s['second_look'] = sorted(x['title'] for x in passed)
+    return s
+
+
 def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     odir = ROOT / 'oracle' / key
     shutil.rmtree(odir, ignore_errors=True)
@@ -601,7 +626,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                 report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
                 s2 = score(report, step)
                 s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
-                s = credit_direct(s2, s)
+                s = second_look(odir / 'suite', port, credit_direct(s2, s), app.config)
                 (d / 'pw-tail.txt').write_text(tail)
                 return s, binder, odir / 'suite' / 'driver'
             before = digest(odir / 'suite')
@@ -628,6 +653,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
             s = credit_direct(s2, s)
+        s = second_look(odir / 'suite', port, s, app.config)
         (d / 'pw-tail.txt').write_text(tail)
         return s, binder, odir / 'suite' / 'driver'
     finally:

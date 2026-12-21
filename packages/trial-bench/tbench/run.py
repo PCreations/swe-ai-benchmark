@@ -308,7 +308,7 @@ class App:
     """The chain's product, built and started from a commit, as the README says it runs."""
 
     def __init__(self, tree, port, log, db='judge.db'):
-        self.tree, self.port, self.log, self.proc, self.commands = tree, port, log, None, None
+        self.tree, self.port, self.log, self.proc, self.commands, self.db = tree, port, log, None, None, db
         self.config = None  # a bench-owned copy of the product's config/, mounted over it once built
         self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/{db}'}
 
@@ -324,6 +324,23 @@ class App:
         r = App(self.tree, shard_port(self.port, k), log, db)
         r.config = self.config
         return r
+
+    def keep_seed(self):
+        """The seeded database as the build left it, kept aside so every instance can start again from it."""
+        copy = ' && '.join(f'rm -f judge-seed.db{ext} && if [ -e judge.db{ext} ]; then cp judge.db{ext} judge-seed.db{ext}; fi' for ext in ('', '-wal', '-shm'))
+        p = jailed(copy, [self.tree], self.tree)
+        if p.returncode:
+            raise SystemExit(f'could not keep the seeded database: {p.stderr[-500:]}')
+
+    def restart_from_seed(self):
+        """Stopped, given back the seeded database, started again: what a run left behind (its data, its pending
+        background work) does not slow the next run down."""
+        self.stop()
+        copy = ' && '.join(f'rm -f {self.db}{ext} && if [ -e judge-seed.db{ext} ]; then cp judge-seed.db{ext} {self.db}{ext}; fi' for ext in ('', '-wal', '-shm'))
+        p = jailed(copy, [self.tree], self.tree)
+        if p.returncode:
+            raise SystemExit(f'could not restore the seeded database of port {self.port}: {p.stderr[-500:]}')
+        return self.start()
 
     def build(self):
         out = []
@@ -582,7 +599,16 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     try:
         if not app.build():
             return score(None, step, build_ok=False), None, None
+        app.keep_seed()
         replicas = [app.replica(k, d / f'app-{k}.log') for k in range(1, SHARDS)]  # copies of the seeded database, taken before anything runs
+
+        def fresh_instances():
+            # the bound run starts from the seeded state, as the direct run did, never from what the direct run left
+            app.stage_config(rev, key)
+            for r in replicas:
+                r.config = app.config
+            if not all(x.restart_from_seed() for x in [app] + replicas):
+                raise SystemExit(f'{chain} {step}: the product did not start again from its seeded database')
         if not app.start():
             return score(None, step, build_ok=False), None, None
         if not all(r.start() for r in replicas):
@@ -624,6 +650,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                 drv_tmp = odir / 'driver-bound'
                 copy_driver(bind_kept, drv_tmp)
                 prepare_suite(odir / 'suite', step, drv_tmp)
+                fresh_instances()
                 report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
                 s2 = score(report, step)
                 s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
@@ -650,6 +677,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                 git(odir / 'app', 'checkout', '-q', '--', '.', check=False)
             copy_driver(drv_tmp, bind_kept)
             bind_done.write_text(json.dumps({'stage': stage_key, 'binder': binder}))
+            fresh_instances()
             report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}

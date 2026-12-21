@@ -61,6 +61,7 @@ INCIDENTS = [
     "Le 18/12 vers 14h20 UTC : les nouveaux scénarios de T093 puis T095 échouaient dans la passe liée sur un chargement de page au-delà de 15 s, tous sur une même instance bloquée (ceux de T093 passent au jugement suivant). Un scénario qui n'échoue que par dépassement de temps est désormais rejoué une fois, seul, sur une instance ; il compte comme réussi s'il y passe.",
     "T102 AC3 : la précondition exigeait un point de contrôle « complete » après la réponse à un seul des deux questionnaires qu'il porte ; selon T101 il reste « open » tant qu'un questionnaire dû est disponible. Le défaut relevé chez N de T102 à T110 (manche 4) venait du juge ; précondition corrigée le 21/12 vers 4h20 UTC.",
     "T110 (N), manches 4 et 5 : l'instance du shard le plus lourd (T084, T086, T088) s'est enlisée pendant la passe avec le driver rebranché (pages à plus de 7 s, délais dépassés). En manche 4, la limite de 3 h a coupé le shard et ses scénarios ont été jugés sur la passe directe. En manche 5, le shard enlisé a été arrêté à la main vers 13h15 UTC pour obtenir sans attendre ce même repli. Le seul échec restant, T084 AC3 (connexion coupée), part en appel sur des instances neuves.",
+    "Depuis le 21/12 vers 20h10 UTC, chaque instance du produit est redémarrée sur la base telle que le seed l'a laissée (et sur config/ telle qu'elle était avant tout code du produit) juste avant la passe avec le driver rebranché : ce que la passe directe laisse derrière elle ne ralentit plus la seconde. T111 (N) a été rejugé ainsi, sans aucun délai dépassé.",
 ]
 
 

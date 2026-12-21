@@ -45,7 +45,9 @@ async function answered(dsl: Dsl, fixed: Fixed, g: Engine): Promise<Practitioner
   await fixed.clock.set(at(0))
   expect(await (await patientOnNewDevice(dsl, g.email!)).answerQuestionnaire(g.modules[0]), 'precondition: the patient answers the questionnaire of the cure').toBeNull()
   const app = await practitionerOnNewDevice(dsl, g.team.email)
-  await expectAgendaStatus(app, g.id, X, 'complete', 'precondition: the control point anchored on the cure holds her answer')
+  // with a second Module still owed, the control point stays open (T101): complete only once every owed capture is fulfilled
+  const status = g.modules.length > 1 ? 'open' : 'complete'
+  await expectAgendaStatus(app, g.id, X, status, 'precondition: the control point anchored on the cure holds her answer')
   return app
 }
 

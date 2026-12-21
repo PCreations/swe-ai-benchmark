@@ -596,6 +596,10 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     port = chain_port(chain) + (100 if key.endswith('-ap') else 0)
     app = App(odir / 'app', port, d / 'app-build.log')
     app.stage_config(rev, key)
+    staged = ROOT / 'stage' / f'{key}-pristine'  # read before any code of the product ran: the only source of config/ after
+    shutil.rmtree(staged, ignore_errors=True)
+    if app.config:
+        shutil.copytree(app.config[0], staged, symlinks=False)
     try:
         if not app.build():
             return score(None, step, build_ok=False), None, None
@@ -604,9 +608,9 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
 
         def fresh_instances():
             # the bound run starts from the seeded state, as the direct run did, never from what the direct run left
-            app.stage_config(rev, key)
-            for r in replicas:
-                r.config = app.config
+            if app.config:
+                shutil.rmtree(app.config[0], ignore_errors=True)
+                shutil.copytree(staged, app.config[0], symlinks=False)
             if not all(x.restart_from_seed() for x in [app] + replicas):
                 raise SystemExit(f'{chain} {step}: the product did not start again from its seeded database')
         if not app.start():

@@ -458,9 +458,10 @@ def copy_driver(src, dest):
     shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
 
 
-def run_suite(suite, ports, out, config=None):
+def run_suite(suite, ports, out, config=None, tag=None):
     """The suite split by file across the product's instances, balanced by scenario count, run in parallel; the
-    reports are merged into one."""
+    reports are merged into one. With a tag, each finished share is kept beside `out`, so that a restart of the container
+    runs again only the shares that had not finished under the same tag."""
     from concurrent.futures import ThreadPoolExecutor
     files = sorted((suite / 'cases').glob('T*.cases.ts'))
     weight = {f: max(1, f.read_text().count('\ntest(') + f.read_text().startswith('test(')) for f in files}
@@ -468,7 +469,17 @@ def run_suite(suite, ports, out, config=None):
     for f in sorted(files, key=lambda f: -weight[f]):
         min(shares, key=lambda sh_: sum(weight[x] for x in sh_)).append(f)
 
+    def kept(k):
+        return Path(out).parent / f'{Path(out).stem}.share-{k}.json'
+
+    def stamp(k):
+        return {'tag': tag, 'files': [str(f.relative_to(suite)) for f in shares[k]]}
+
     def one(k):
+        if tag is not None and kept(k).exists():
+            prior = json.loads(kept(k).read_text())
+            if prior.get('stamp') == stamp(k):
+                return prior['data'], f'share {k} kept from an earlier run'
         report = suite / f'.report-{k}.json'
         report.unlink(missing_ok=True)
         args = ' '.join(str(f.relative_to(suite)) for f in shares[k])
@@ -482,6 +493,8 @@ def run_suite(suite, ports, out, config=None):
             data = json.loads(report.read_text()) if report.exists() and not report.is_symlink() else None
         except Exception:
             data = None
+        if tag is not None and data is not None:
+            kept(k).write_text(json.dumps({'stamp': stamp(k), 'data': data}))
         return data, p.stdout[-1500:] + p.stderr[-1500:]
 
     with ThreadPoolExecutor(len(ports)) as pool:
@@ -634,7 +647,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                 shutil.copy(done_at[0] / 'pw-direct.json', d / 'pw-direct.json')
             report, tail = json.loads((done_at[0] / 'pw-direct.json').read_text()), ''
         else:
-            report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config)
+            report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config, tag=stage_key)
             if report is not None and (d / 'pw-direct.json').exists():
                 direct_done.write_text(json.dumps(stage_key))
         s = score(report, step)
@@ -655,7 +668,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                 copy_driver(bind_kept, drv_tmp)
                 prepare_suite(odir / 'suite', step, drv_tmp)
                 fresh_instances()
-                report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
+                report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config, tag={**stage_key, 'bound': tree_hash(bind_kept)})
                 s2 = score(report, step)
                 s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
                 s = second_look(odir / 'suite', port, credit_direct(s2, s), app.config)
@@ -682,7 +695,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             copy_driver(drv_tmp, bind_kept)
             bind_done.write_text(json.dumps({'stage': stage_key, 'binder': binder}))
             fresh_instances()
-            report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
+            report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config, tag={**stage_key, 'bound': tree_hash(bind_kept)})
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
             s = credit_direct(s2, s)

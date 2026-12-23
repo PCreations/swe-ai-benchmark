@@ -1381,15 +1381,20 @@ export function idsShown(rows: SignalsListRow[], ids: string[]): string[] {
  */
 export async function signalsRowWhen(app: Practitioner, id: string, ready: (row: SignalsListRow) => boolean, message: string): Promise<SignalsListRow> {
   let last: SignalsListRow | undefined
-  await expect
-    .poll(
-      async () => {
-        last = rowOf((await wholeSignalsList(app)).rows, id)
-        return last !== undefined && ready(last)
-      },
-      { message: `${message}; last read ${JSON.stringify(last)}`, timeout: 30_000 },
-    )
-    .toBe(true)
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = rowOf((await wholeSignalsList(app)).rows, id)
+          return last !== undefined && ready(last)
+        },
+        { message, timeout: 30_000 },
+      )
+      .toBe(true)
+  } catch (e) {
+    // the poll's message is fixed before it runs: the last value read is only known once it gave up
+    throw new Error(`${message}; last read ${JSON.stringify(last)}\n${(e as Error).message}`)
+  }
   return last!
 }
 
@@ -1497,15 +1502,20 @@ export async function reviewWhen(
   message: string,
 ): Promise<import('../dsl').SignalsListReview> {
   let last: import('../dsl').SignalsListReview | null = null
-  await expect
-    .poll(
-      async () => {
-        last = await reviewOf(app, id)
-        return last !== null && ready(last)
-      },
-      { message: `${message}; last read ${JSON.stringify(last)}`, timeout: 30_000 },
-    )
-    .toBe(true)
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await reviewOf(app, id)
+          return last !== null && ready(last)
+        },
+        { message, timeout: 30_000 },
+      )
+      .toBe(true)
+  } catch (e) {
+    // the poll's message is fixed before it runs: the last value read is only known once it gave up
+    throw new Error(`${message}; last read ${JSON.stringify(last)}\n${(e as Error).message}`)
+  }
   return last!
 }
 

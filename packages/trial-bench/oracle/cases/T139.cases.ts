@@ -30,18 +30,23 @@ const at = (time: string, n = 0) => parisAt(plusDays(X, n), time)
 /** On `app`, reopens the patient's agenda at the month of `day` until its signal cards of `day` satisfy `ready` (30 seconds), and returns them. */
 async function signalCardsWhen(app: Practitioner, id: string, day: string, ready: (cards: AgendaSignalCard[]) => boolean, message: string): Promise<AgendaSignalCard[]> {
   let last: AgendaSignalCard[] = []
-  await expect
-    .poll(
-      async () => {
-        await app.openPatient(id)
-        await app.openAgenda()
-        await app.showAgendaMonth(day.slice(0, 7))
-        last = ((await app.agendaSignalCards()) ?? []).filter((c) => c.day === day)
-        return ready(last)
-      },
-      { message: `${message}; last read ${JSON.stringify(last)}`, timeout: 30_000 },
-    )
-    .toBe(true)
+  try {
+    await expect
+      .poll(
+        async () => {
+          await app.openPatient(id)
+          await app.openAgenda()
+          await app.showAgendaMonth(day.slice(0, 7))
+          last = ((await app.agendaSignalCards()) ?? []).filter((c) => c.day === day)
+          return ready(last)
+        },
+        { message, timeout: 30_000 },
+      )
+      .toBe(true)
+  } catch (e) {
+    // the poll's message is fixed before it runs: the last value read is only known once it gave up
+    throw new Error(`${message}; last read ${JSON.stringify(last)}\n${(e as Error).message}`)
+  }
   return last
 }
 

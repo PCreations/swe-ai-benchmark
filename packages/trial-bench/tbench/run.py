@@ -465,9 +465,12 @@ def run_suite(suite, ports, out, config=None, tag=None):
     from concurrent.futures import ThreadPoolExecutor
     files = sorted((suite / 'cases').glob('T*.cases.ts'))
     weight = {f: max(1, f.read_text().count('\ntest(') + f.read_text().startswith('test(')) for f in files}
-    shares = [[] for _ in ports]
+    # each instance runs its files in two shares one after the other, each kept on its own: a restart of the container
+    # loses at most the share running then, not the instance's whole run
+    shares = [[] for _ in range(2 * len(ports))]
     for f in sorted(files, key=lambda f: -weight[f]):
         min(shares, key=lambda sh_: sum(weight[x] for x in sh_)).append(f)
+    port_of = lambda k: ports[k % len(ports)]
 
     def kept(k):
         return Path(out).parent / f'{Path(out).stem}.share-{k}.json'
@@ -486,7 +489,7 @@ def run_suite(suite, ports, out, config=None, tag=None):
         # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
         try:
             p = jailed(f'npx playwright test --retries=1 --output=test-results-{k} {args}', [suite] + ([config] if config else []), suite,
-                       {'APP_URL': f'http://localhost:{ports[k]}', 'DEV_COMMAND_URL': f'http://localhost:{ports[k] + 50}', 'DEV_COMMAND_TOKEN': DEV_TOKENS.get(ports[k] + 50, ''), 'ORACLE_REPORT': str(report)}, timeout=10800)
+                       {'APP_URL': f'http://localhost:{port_of(k)}', 'DEV_COMMAND_URL': f'http://localhost:{port_of(k) + 50}', 'DEV_COMMAND_TOKEN': DEV_TOKENS.get(port_of(k) + 50, ''), 'ORACLE_REPORT': str(report)}, timeout=10800)
         except subprocess.TimeoutExpired:  # a binding that breaks most verbs runs past any limit: its share counts as failed
             return None, f'share {k} ran past its time limit'
         try:
@@ -497,8 +500,11 @@ def run_suite(suite, ports, out, config=None, tag=None):
             kept(k).write_text(json.dumps({'stamp': stamp(k), 'data': data}))
         return data, p.stdout[-1500:] + p.stderr[-1500:]
 
+    def on_instance(i):
+        return [one(k) for k in range(i, len(shares), len(ports)) if shares[k]]
+
     with ThreadPoolExecutor(len(ports)) as pool:
-        parts = list(pool.map(one, [k for k in range(len(ports)) if shares[k]]))
+        parts = [part for done in pool.map(on_instance, range(len(ports))) for part in done]
     tail = '\n'.join(t for _, t in parts)
     if any(d is None for d, _ in parts):
         return None, tail

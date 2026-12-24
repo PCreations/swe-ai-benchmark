@@ -1658,3 +1658,6 @@ export async function emissionTeam(
   const given = await listTeam(dsl, fixed, [template], { on: options.on })
   return { ...given, module: modules[0], modules, program: template.name, template, sensor, rule }
 }
+
+/** The test clock runs on after a set and the evaluation is asynchronous, so a status lands a few seconds past its minute: reading half a minute later keeps a floored and a rounded count equal. */
+export const midMinute = (iso: string) => new Date(Date.parse(iso) + 30_000).toISOString()

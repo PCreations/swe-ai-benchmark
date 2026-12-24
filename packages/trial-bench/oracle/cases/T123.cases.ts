@@ -26,6 +26,7 @@ import {
   signalsRowWhen,
   signalTeam,
   statusOf,
+  midMinute,
   wholeSignalsList,
 } from './given'
 
@@ -64,7 +65,7 @@ test('T123 AC1 A new signal sets an up-to-date patient to review (set by the pla
   const a = await signalPatient(dsl, fixed, g, X)
   await answerAt(dsl, fixed, a, g.modules[0], at('10:05'), 'Often', 'Never')
   await reviewWhen(g.team.app, a.id, byPlatform, 'precondition: Patient A is NEED_REVIEW, set by the platform')
-  await fixed.clock.set(at('10:45'))
+  await fixed.clock.set(midMinute(at('10:45')))
   const review = await reviewWhen(g.team.app, a.id, (r) => r.timeInStatus !== null, 'the time in status is shown')
   fixed.text.same(review.setBy, 'the platform')
   expect(review.timeInStatus!.text, `its time in status counts from the evaluation: forty minutes, read ${JSON.stringify(review.timeInStatus)}`).toMatch(/\b40\s*min/i)
@@ -127,7 +128,7 @@ test('T123 AC4 A new signal on a patient set to review by hand (now set by the p
   await setFromList(g.team.app, a.id, 'NEED_REVIEW')
   await answerAt(dsl, fixed, a, g.modules[0], at('10:05'), 'Often', 'Never')
   await reviewWhen(g.team.app, a.id, byPlatform, 'precondition: Patient A is set by the platform')
-  await fixed.clock.set(at('10:45'))
+  await fixed.clock.set(midMinute(at('10:45')))
   const review = await reviewOf(g.team.app, a.id)
   fixed.text.same(review?.setBy, 'the platform')
   expect(review?.timeInStatus?.text ?? '', `the time in status counts from the evaluation: forty minutes, read ${JSON.stringify(review)}`).toMatch(/\b40\s*min/i)
@@ -231,7 +232,7 @@ test("T123 AC13 A signal emitted after a practitioner's view loaded brings the p
   const { g, a } = await signalAfterLoad(dsl, fixed)
   expect((await g.team.app.setReviewStatusFromSignalsList(a.id, 'UP_TO_DATE')).refusal, 'the gesture applies').toBeNull()
   await reviewWhen(g.team.app, a.id, byPlatform, 'precondition: Patient A is NEED_REVIEW again, set by the platform')
-  await fixed.clock.set(at('11:10'))
+  await fixed.clock.set(midMinute(at('11:10')))
   const review = await reviewOf(g.team.app, a.id)
   expect(review?.timeInStatus?.text ?? '', `the time in status counts from the change right after the gesture (forty minutes), not from the evaluation, read ${JSON.stringify(review)}`).toMatch(/\b40\s*min/i)
 })

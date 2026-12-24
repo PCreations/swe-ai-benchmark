@@ -16,6 +16,7 @@ import {
   signalPatient,
   signalTeam,
   statusOf,
+  midMinute,
   wholeSignalsList,
 } from './given'
 
@@ -43,8 +44,6 @@ async function setAt(dsl: Dsl, fixed: Fixed, g: SignalTeam, steps: [MonitoredPat
   }
 }
 
-/** The test clock runs on after a set and the evaluation is asynchronous, so a status lands a few seconds past its minute: reading half a minute later keeps a floored and a rounded count equal. */
-const midMinute = (iso: string) => new Date(Date.parse(iso) + 30_000).toISOString()
 
 test('T124 AC1 See who set the status', async ({ dsl, fixed }) => {
   test.setTimeout(420_000)

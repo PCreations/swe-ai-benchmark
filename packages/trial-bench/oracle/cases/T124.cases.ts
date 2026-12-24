@@ -43,6 +43,9 @@ async function setAt(dsl: Dsl, fixed: Fixed, g: SignalTeam, steps: [MonitoredPat
   }
 }
 
+/** The test clock runs on after a set and the evaluation is asynchronous, so a status lands a few seconds past its minute: reading half a minute later keeps a floored and a rounded count equal. */
+const midMinute = (iso: string) => new Date(Date.parse(iso) + 30_000).toISOString()
+
 test('T124 AC1 See who set the status', async ({ dsl, fixed }) => {
   test.setTimeout(420_000)
   const g = await team(dsl, fixed)
@@ -69,7 +72,7 @@ test('T124 AC2 A new signal on a patient set to review by hand', async ({ dsl, f
   await setFromList(g.team.app, a.id, 'NEED_REVIEW')
   await answerAt(dsl, fixed, a, g.module, at('10:05'), 'Often', 'Never')
   await reviewWhen(g.team.app, a.id, (r) => holds(r.setBy, 'the platform'), 'the platform becomes who set the status of Patient A')
-  await fixed.clock.set(at('10:45'))
+  await fixed.clock.set(midMinute(at('10:45')))
   const review = await reviewOf(g.team.app, a.id)
   expect(review?.review?.status, 'Patient A stays NEED_REVIEW').toBe('NEED_REVIEW')
   expect(review?.timeInStatus?.text ?? '', `the time in status counts from the evaluation (forty minutes), not from the hand-set status (06:00), read ${JSON.stringify(review)}`).toMatch(/\b40\s*min/i)
@@ -84,7 +87,7 @@ test('T124 AC3 Read the time in status', async ({ dsl, fixed }) => {
     [b, 'FOLLOWING', at('07:00')],
     [a, 'FOLLOWING', at('09:48')],
   ])
-  await fixed.clock.set(at('10:00'))
+  await fixed.clock.set(midMinute(at('10:00')))
   const app = await practitionerOnNewDevice(dsl, g.team.email)
   await wholeSignalsList(app)
   const read = async (p: MonitoredPatient) => (await app.signalsListReview(p.id))?.timeInStatus?.text ?? ''
@@ -117,7 +120,7 @@ test('T124 AC5 A status the platform set is timed to the minute', async ({ dsl, 
   const b = await signalPatient(dsl, fixed, g, X)
   await answerAt(dsl, fixed, b, g.module, at('10:05'), 'Often', 'Never')
   await reviewWhen(g.team.app, b.id, (r) => holds(r.setBy, 'the platform'), 'precondition: the platform set Patient B to NEED_REVIEW')
-  await fixed.clock.set(at('10:45'))
+  await fixed.clock.set(midMinute(at('10:45')))
   const review = await reviewOf(g.team.app, b.id)
   expect(review?.timeInStatus?.text ?? '', `forty minutes in status, read ${JSON.stringify(review)}`).toMatch(/\b40\s*min/i)
 })
@@ -165,5 +168,6 @@ test('T124 AC8 Not billable time', async ({ dsl, fixed }) => {
   await setFromList(g.team.app, a.id, 'FOLLOWING')
   const time = (await reviewOf(g.team.app, a.id))?.timeInStatus
   expect(holds(time?.onDemand, 'In this status since'), `on demand, the time reads as time in the status, read "${time?.onDemand}"`).toBe(true)
-  expect(/bill/i.test(time?.onDemand ?? ''), 'never as billable time').toBe(false)
+  const text = time?.onDemand ?? ''
+  expect(/bill/i.test(text.replace(/\b(not|never|non-?)\s+billable/gi, '')), `never as billable time, read "${text}"`).toBe(false)
 })

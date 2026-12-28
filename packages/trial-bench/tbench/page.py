@@ -65,6 +65,7 @@ INCIDENTS = [
     "Depuis le 21/12 vers 20h10 UTC, chaque instance du produit est redémarrée sur la base telle que le seed l'a laissée (et sur config/ telle qu'elle était avant tout code du produit) juste avant la passe avec le driver rebranché : ce que la passe directe laisse derrière elle ne ralentit plus la seconde. T111 (N) a été rejugé ainsi, sans aucun délai dépassé.",
     "Depuis le 22/12 vers 23h40 UTC, le conteneur redémarrant environ toutes les heures et une passe complète du juge durant plus longtemps, chaque part de la passe (un shard) est gardée dès qu'elle finit : un redémarrage ne relance que les parts inachevées. T117 (N) a été jugé ainsi, après deux passes perdues.",
     "Le 28/12 vers 9h UTC : N s'arrête en alerte au QA de T130 après 10 tours de correction. Le nombre de défauts oscille d'un tour à l'autre (17, 10, 17, 9, 17, 9, 17, 9, 17 puis 10) : chaque correction en défait une autre. Les 10 défauts restants (T101, T109, T114, T120, T129, T130) sont tous des défauts du produit, vérifiés, aucun n'est une faute du juge.",
+    "Le 28/12 vers 9h30 UTC, sur décision du propriétaire, les défauts du QA sont corrigés avant de continuer : N (T130) et M (T090) reçoivent 10 tours de correction de plus. Le rapport de correction liste aussi, désormais, les défauts des tours précédents déjà corrigés, à garder en état : l'agent ne voyait que les défauts du tour en cours, d'où l'oscillation de N. Même règle pour les deux chaînes et pour les QA suivants.",
 ]
 
 

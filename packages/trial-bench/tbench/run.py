@@ -776,6 +776,19 @@ FIX_PROMPT = """The QA team tested the product at the end of the sprint and foun
 {defects}"""
 
 
+FIXED_TEXT = """
+
+## Defects of the earlier rounds, fixed since
+
+QA reported these in an earlier round of this sprint and they work now. Keep them working while you fix the defects above.
+
+{fixed}"""
+
+
+def fixed_text(fixed):
+    return '\n'.join(f"- **{criterion_text(x['ticket'], x['title'])[0]}**: {x['title']}" for x in fixed)
+
+
 def criterion_text(ticket_id, title):
     m = re.search(r'\bAC\s*(\d+)', title)
     text = (TICKETS / f'{ticket_id}.md').read_text()
@@ -920,13 +933,17 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         broken = not s['build_ok']  # like a CI: a product that does not start is reported at once, whatever the sprint
         if not s['failed'] or (not qa and not broken):
             break
-        if len(st['fixes']) >= MAX_FIX_ROUNDS:
-            raise SystemExit(f"ALERT {chain} {step}: still {len(s['failed'])} failing scenarios (build ok: {s['build_ok']}) after {MAX_FIX_ROUNDS} rounds; the chain stops here")
+        limit = st.get('max_fix_rounds', MAX_FIX_ROUNDS)
+        if len(st['fixes']) >= limit:
+            raise SystemExit(f"ALERT {chain} {step}: still {len(s['failed'])} failing scenarios (build ok: {s['build_ok']}) after {limit} rounds; the chain stops here")
         n = len(st['fixes']) + 1
         git(ws, 'reset', '-q', '--hard', st['commits'][-1])
         jd = out / 'judge' if len(st['judgments']) == 1 else out / f"fix-{len(st['judgments']) - 1}" / 'judge'
         log = (jd / 'app-build.log').read_text() if not s['build_ok'] and (jd / 'app-build.log').exists() else None
-        prompt = FIX_PROMPT.format(defects=defects_text(s['failed'], log)) if qa else CI_PROMPT.format(log=(log or '')[-3000:])
+        now = {x['title'] for x in s['failed']}
+        fixed = list({x['title']: x for j in st['judgments'][:-1] for x in j['failed'] if x['title'] not in now}.values())
+        prompt = (FIX_PROMPT.format(defects=defects_text(s['failed'], log)) + (FIXED_TEXT.format(fixed=fixed_text(fixed)) if fixed else '')
+                  if qa else CI_PROMPT.format(log=(log or '')[-3000:]))
         c, sha = session([prompt], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
                          f'{step}: {"QA" if qa else "CI"} fixes, round {n}')
         st['fixes'].append(c)

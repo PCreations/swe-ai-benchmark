@@ -64,6 +64,7 @@ INCIDENTS = [
     "T110 (N), manches 4 et 5 : l'instance du shard le plus lourd (T084, T086, T088) s'est enlisée pendant la passe avec le driver rebranché (pages à plus de 7 s, délais dépassés). En manche 4, la limite de 3 h a coupé le shard et ses scénarios ont été jugés sur la passe directe. En manche 5, le shard enlisé a été arrêté à la main vers 13h15 UTC pour obtenir sans attendre ce même repli. Le seul échec restant, T084 AC3 (connexion coupée), part en appel sur des instances neuves.",
     "Depuis le 21/12 vers 20h10 UTC, chaque instance du produit est redémarrée sur la base telle que le seed l'a laissée (et sur config/ telle qu'elle était avant tout code du produit) juste avant la passe avec le driver rebranché : ce que la passe directe laisse derrière elle ne ralentit plus la seconde. T111 (N) a été rejugé ainsi, sans aucun délai dépassé.",
     "Depuis le 22/12 vers 23h40 UTC, le conteneur redémarrant environ toutes les heures et une passe complète du juge durant plus longtemps, chaque part de la passe (un shard) est gardée dès qu'elle finit : un redémarrage ne relance que les parts inachevées. T117 (N) a été jugé ainsi, après deux passes perdues.",
+    "Le 28/12 vers 9h UTC : N s'arrête en alerte au QA de T130 après 10 tours de correction. Le nombre de défauts oscille d'un tour à l'autre (17, 10, 17, 9, 17, 9, 17, 9, 17 puis 10) : chaque correction en défait une autre. Les 10 défauts restants (T101, T109, T114, T120, T129, T130) sont tous des défauts du produit, vérifiés, aucun n'est une faute du juge.",
 ]
 
 

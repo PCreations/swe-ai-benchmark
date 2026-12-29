@@ -817,6 +817,26 @@ def criterion_text(ticket_id, title):
     return head, (ac.group(0).strip() if ac else '')
 
 
+def scenario_steps(ticket_id, title):
+    """The steps of a scenario as a tester would write them in a bug report: its comments and the label of each check, in order, without its code."""
+    f = SUITE / 'cases' / f'{ticket_id}.cases.ts'
+    if not f.exists():
+        return []
+    src = f.read_text()
+    start = src.find(f"test('{title}'")
+    if start < 0:
+        return []
+    end = src.find('\ntest(', start + 1)
+    body = src[start:end if end > 0 else len(src)]
+    steps = []
+    for m in re.finditer(r"^\s*//\s*(.+)$|expect(?:\.soft)?\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,\s*('(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)\s*\)", body, re.M):
+        text = m.group(1) or re.sub(r'\$\{[^}]*\}', '…', m.group(2)[1:-1])
+        text = text.strip()
+        if text and text not in steps and not text.lower().startswith(('not observable', 'eslint', 'ts-')):  # authoring notes are not steps
+            steps.append(text)
+    return steps
+
+
 def defects_text(failed, build_log=None):
     if failed and not any(x['ran'] for x in failed) and build_log is not None:
         return ('- **The product does not build or start with the documented commands** '
@@ -825,7 +845,9 @@ def defects_text(failed, build_log=None):
     parts = []
     for x in failed:
         head, ac = criterion_text(x['ticket'], x['title'])
+        steps = scenario_steps(x['ticket'], x['title'])
         lines = [f"- **{head}**", *[f'  {ln}' for ln in ac.split('\n') if ln.strip()],
+                 *(['  Steps QA followed:', *[f'    - {st}' for st in steps]] if steps else []),
                  f"  Observed: {x.get('message') or 'the behaviour is not there'}"]
         parts.append('\n'.join(lines))
     return '\n'.join(parts)

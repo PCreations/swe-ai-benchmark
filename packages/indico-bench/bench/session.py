@@ -78,6 +78,8 @@ class Spec:
     extra_deny: tuple = ()
     root: Path = BENCH_ROOT  # where the config dir, HOME and /tmp of the session live
     allowed_domains: tuple = ()  # network for Bash: none for implementers; the deployment's host for the QA
+    keep: Path | None = None  # a session store kept on disk (config dir and HOME), so a later session can resume this one
+    resume: str | None = None  # the id of a session in `keep` to continue, with its whole context
 
 
 @dataclass
@@ -135,16 +137,21 @@ def launch(spec):
     if spec.model not in ALLOWED_MODELS:
         raise ValueError(f'model {spec.model} is not allowed')
     cfg, home, tmp = (spec.root / d / spec.run_id for d in ('cfg', 'home', 'tmp'))
+    if spec.keep is not None:
+        cfg, home = spec.keep / 'cfg', spec.keep / 'home'
     for d in (cfg, home, tmp):
-        shutil.rmtree(d, ignore_errors=True)
-        d.mkdir(parents=True)
+        if spec.keep is None or d == tmp:
+            shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
     spec.out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = spec.out_dir / 'transcript.jsonl'
     tools = ','.join(spec.tools)
-    argv = ['claude', '-p', spec.prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
+    persistence = ['--resume', spec.resume] if spec.resume else [] if spec.keep is not None else ['--no-session-persistence']
+    argv = ['claude', '-p', spec.prompt, '--output-format', 'stream-json', '--verbose', *persistence,
             '--permission-mode', 'dontAsk', '--allowedTools', tools, '--tools', tools, '--model', spec.model,
             '--effort', spec.effort, '--max-turns', str(spec.max_turns), '--max-budget-usd', str(spec.max_usd),
             '--settings', json.dumps(settings_for(spec.extra_deny, spec.allowed_domains))]
+    (spec.out_dir / 'prompt.txt').write_text(spec.prompt)
     (spec.out_dir / 'argv.json').write_text(json.dumps(argv[:2] + ['<prompt>'] + argv[3:], indent=1))
     env = build_env(spec, cfg, home, tmp)
     t0 = time.time()
@@ -164,7 +171,7 @@ def launch(spec):
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
     duration = time.time() - t0
-    for d in (cfg, home, tmp):  # no memory between runs
+    for d in (cfg, home, tmp) if spec.keep is None else (tmp,):  # no memory between runs, unless a store is kept for a resume
         shutil.rmtree(d, ignore_errors=True)
     init, result = parse_stream(raw_path.read_text())
     served = sorted((result.get('modelUsage') or {}).keys())

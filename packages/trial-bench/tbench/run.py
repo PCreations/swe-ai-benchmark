@@ -785,6 +785,24 @@ QA reported these in an earlier round of this sprint and they work now. Keep the
 {fixed}"""
 
 
+EARLIER_TEXT = """
+
+## Earlier rounds on this report
+
+This report has already been through fix rounds. Each round below lists the files it changed and the defects still reported after it. A defect that stays after several rounds is not where those rounds looked: find its cause before changing code again.
+
+{rounds}"""
+
+
+def earlier_rounds(ws, st):
+    lines = []
+    for i in range(len(st['fixes'])):
+        files = git(ws, 'diff', '--name-only', st['commits'][i], st['commits'][i + 1]).split()
+        after = [x['title'] for x in st['judgments'][i + 1]['failed']] if i + 1 < len(st['judgments']) else []
+        lines.append(f"- Round {i + 1} changed {', '.join(files) or 'nothing'}; still reported after it: {'; '.join(after) or 'none'}")
+    return '\n'.join(lines)
+
+
 def fixed_text(fixed):
     return '\n'.join(f"- **{criterion_text(x['ticket'], x['title'])[0]}**: {x['title']}" for x in fixed)
 
@@ -860,7 +878,7 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
     def save():
         sp.write_text(json.dumps(st, indent=1))
 
-    def session(prompt_parts, run_id, d, subject, method=True):
+    def session(prompt_parts, run_id, d, subject, method=True, qa=False):
         git(ws, 'reset', '-q', '--hard')
         git(ws, 'clean', '-fdq')
         install_arm(ws, a)
@@ -868,9 +886,14 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         if method and a['instruction']:
             parts.append(a['instruction'])
         parts.append(defs['closing'])
+        # the fix rounds of one QA report are one conversation: each round resumes the previous one, with all it read and tried
+        keep = out / 'qa-session' if qa else None
+        resume = st.get('qa_session') if qa and keep is not None and any(keep.glob(f"cfg/projects/*/{st.get('qa_session')}.jsonl")) else None
         o = launch(Spec(run_id=run_id, workspace=ws, prompt='\n\n'.join(parts), tools=tools, model=MODEL, effort=EFFORT,
-                        out_dir=d, extra_deny=HIDDEN, allowed_domains=('localhost',), **CAPS))  # its own server on localhost, nothing else
+                        out_dir=d, extra_deny=HIDDEN, allowed_domains=('localhost',), keep=keep, resume=resume, **CAPS))  # its own server on localhost, nothing else
         c = cost(o)
+        if qa and not o.error and o.init.get('session_id'):
+            st['qa_session'] = o.init['session_id']
         if o.error:
             git(ws, 'reset', '-q', '--hard')
             git(ws, 'clean', '-fdq')
@@ -944,8 +967,10 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         fixed = list({x['title']: x for j in st['judgments'][:-1] for x in j['failed'] if x['title'] not in now}.values())
         prompt = (FIX_PROMPT.format(defects=defects_text(s['failed'], log)) + (FIXED_TEXT.format(fixed=fixed_text(fixed)) if fixed else '')
                   if qa else CI_PROMPT.format(log=(log or '')[-3000:]))
+        if qa and st['fixes'] and not st.get('qa_session'):  # earlier rounds ran without a kept conversation: they are recounted instead
+            prompt += EARLIER_TEXT.format(rounds=earlier_rounds(ws, st))
         c, sha = session([prompt], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
-                         f'{step}: {"QA" if qa else "CI"} fixes, round {n}')
+                         f'{step}: {"QA" if qa else "CI"} fixes, round {n}', qa=qa)
         st['fixes'].append(c)
         st['commits'].append(sha)
         save()

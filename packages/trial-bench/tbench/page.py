@@ -1,12 +1,13 @@
 """Builds the trial bench page (one HTML file, data embedded) from the ticket results.
 usage: python3 -m tbench.page <out.html>"""
+import os
 import json
 import sys
 import time
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-DATA = Path('/home/user/bench-data/tb')
+DATA = Path(os.environ.get('BENCH_DATA', '/home/user/bench-data')) / 'tb'
 PLAN = ['N-r1', 'M-r1']
 STEPS = 140
 
@@ -70,6 +71,7 @@ INCIDENTS = [
     "Le 29/12 vers 9h30 UTC, sur décision du propriétaire, les tours de correction d'un même rapport QA forment une seule conversation : chaque tour reprend la session du tour précédent, avec tout ce que l'agent a lu et tenté. Jusque-là chaque tour repartait d'une session vierge, et M a refait 20 fois la même fausse piste sur T088 AC3 (la fermeture n'est jamais calculée pour une fenêtre fermée par l'événement d'ancrage ; M corrigeait la coupure des rappels). Le premier tour repris d'un rapport déjà entamé reçoit le résumé des tours précédents (fichiers modifiés, défauts restants). Même règle pour N et M.",
     "Le 29/12 vers 10h45 UTC, sur décision du propriétaire, le rapport QA donne pour chaque défaut les étapes concrètes du scénario, comme un testeur dans un ticket de bug : ses commentaires et le libellé de chaque vérification, dans l'ordre, sans son code. Au tour 21, M n'arrivait plus à reproduire T088 AC3 et demandait la source du test : rien dans le ticket ni dans l'échec ne disait que la fenêtre se ferme sur l'événement d'ancrage, ni que la perfusion est déplacée. Même règle pour N et M.",
     "Le 29/12 vers 13h45 UTC : M passe le QA de T090 au vert, au tour 22, le premier tour avec les étapes du scénario dans le rapport et la conversation gardée entre les tours. Il a trouvé la cause de T088 AC3 (aucune date de fermeture calculée pour une fenêtre fermée par l'événement d'ancrage) et l'a corrigée dans program-schedule.ts. M reprend à T091.",
+    "Le 30/12 vers 9h45 UTC, le conteneur du banc a été remplacé et son disque perdu : le code construit par les deux chaînes et leur état sont perdus, seuls les résultats par ticket déjà poussés restent. Sur décision du propriétaire, le banc s'arrête là : N à T129 (QA de T130 en cours, 7 défauts au tour 14), M à T099. Leçon : pousser aussi le code des chaînes à chaque ticket.",
 ]
 
 
